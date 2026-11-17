@@ -87,6 +87,18 @@ size_t rotation_step(const AutomationParams &params, const std::string &label, l
     return static_cast<size_t>(phrases / params.rotate_every_phrases);
 }
 
+// The fill kind: `fill`, or for mix one of the five, seeded by the key and the phrase.
+PhraseFill pick_fill(PhraseFill fill, std::uint64_t key, long long phrase) {
+    if (fill != PhraseFill::mix) {
+        return fill;
+    }
+    std::uint64_t h = key * 0x9e3779b97f4a7c15ull + static_cast<std::uint64_t>(phrase);
+    h ^= h >> 29;
+    h *= 0xbf58476d1ce4e5b9ull;
+    h ^= h >> 32;
+    return kPhraseFills[1 + h % 5];
+}
+
 // The fill over the end of phrase `phrase` (0-based within its section) that ends at end_s, if
 // t_s is inside it. last_phrase: the section ends with it (no fill). key: varies the mix's pick.
 void place_fill(SceneMix &mix, const AutomationParams &params, const std::string &label,
@@ -104,16 +116,51 @@ void place_fill(SceneMix &mix, const AutomationParams &params, const std::string
     if (!(every || before_rotation) || t_s < end_s - fill_s || t_s >= end_s) {
         return;
     }
-    mix.fill = params.fill;
-    if (mix.fill == PhraseFill::mix) { // One of the five, seeded by the phrase.
-        std::uint64_t h = key * 0x9e3779b97f4a7c15ull + static_cast<std::uint64_t>(phrase);
-        h ^= h >> 29;
-        h *= 0xbf58476d1ce4e5b9ull;
-        h ^= h >> 32;
-        mix.fill = kPhraseFills[1 + h % 5];
-    }
+    mix.fill = pick_fill(params.fill, key, phrase);
     mix.fill_s = fill_s;
     mix.fill_progress = (t_s - (end_s - fill_s)) / fill_s;
+}
+
+// Fills from events (file mode): a break_fill over each break; with fill_source events or both,
+// a fill event in a groove or drop plays its fill (pick_fill, seeded as a phrase-end fill), and
+// with both a phrase-end fill overlapping a fill event is dropped.
+void place_event_fills(SceneMix &mix, const AutomationParams &params,
+                       const std::vector<DetectedEvent> &events, const std::string &label,
+                       long long phrase, double t_s, std::uint64_t key) {
+    const auto inside = [&](const DetectedEvent &e) {
+        return e.length_s > 0.0 && t_s >= e.start_s && t_s < e.start_s + e.length_s;
+    };
+    if (params.fill_source != FillSource::phrase) {
+        if (params.fill_source == FillSource::events) {
+            mix.fill = PhraseFill::off;
+        } else if (mix.fill != PhraseFill::off) {
+            const double from = t_s - mix.fill_progress * mix.fill_s;
+            const double to = from + mix.fill_s;
+            for (const DetectedEvent &e : events) {
+                if (e.kind == "fill" && e.start_s < to && e.start_s + e.length_s > from) {
+                    mix.fill = PhraseFill::off;
+                }
+            }
+        }
+        if (params.fill != PhraseFill::off && (label == "groove" || label == "drop")) {
+            for (const DetectedEvent &e : events) {
+                if (e.kind == "fill" && inside(e)) {
+                    mix.fill = pick_fill(params.fill, key, phrase);
+                    mix.fill_s = e.length_s;
+                    mix.fill_progress = (t_s - e.start_s) / e.length_s;
+                }
+            }
+        }
+    }
+    if (params.break_fill != PhraseFill::off && params.break_fill != PhraseFill::mix) {
+        for (const DetectedEvent &e : events) {
+            if (e.kind == "break" && inside(e)) {
+                mix.fill = params.break_fill;
+                mix.fill_s = e.length_s;
+                mix.fill_progress = (t_s - e.start_s) / e.length_s;
+            }
+        }
+    }
 }
 
 // Phrases into the current rotation step.
@@ -317,16 +364,21 @@ SceneMix automate(const std::vector<Scene> &scenes, const TrackAnalysis &analysi
         return mix;
     }
     const auto index = static_cast<size_t>(inputs.section_index);
-    { // A phrase-end fill.
+    { // A phrase-end fill, and the fills from events.
         const DetectedSection &own =
             sections[own_section(sections, index, phrase_s, params.hold_rule)];
         const long long phrase = phrases_run(phrase_starts, own.start_s, inputs.t_s);
         const auto next = static_cast<size_t>(inputs.phrase_index + 1);
+        const auto key = static_cast<std::uint64_t>(std::llround(own.start_s * 1000.0));
         if (inputs.phrase_index >= 0 && next < phrase_starts.size()) {
             const double end_s = phrase_starts[next];
             place_fill(mix, params, own.label, phrase, end_s,
-                       end_s >= sections[index].end_s - kPhraseToleranceS, inputs.t_s, beat_s,
-                       static_cast<std::uint64_t>(std::llround(own.start_s * 1000.0)));
+                       end_s >= sections[index].end_s - kPhraseToleranceS, inputs.t_s, beat_s, key);
+        }
+        if (params.fill_source != FillSource::phrase || params.break_fill != PhraseFill::off) {
+            place_event_fills(mix, params,
+                              engine_events(analysis, timeline, params.detected_events), own.label,
+                              phrase, inputs.t_s, key);
         }
     }
     // The energy of a section's p-th phrase: its bars' mean intensity in thirds (energy_scenes),
@@ -359,19 +411,39 @@ SceneMix automate(const std::vector<Scene> &scenes, const TrackAnalysis &analysi
     };
     // The look of section i at time t_s: its own section's (or the one before a blip), rotated
     // and varied by the phrases it has run.
+    // A short breakdown between two sections with a kick plays the scenes tagged "break" (when
+    // any scene has the tag).
+    const bool break_scenes = !tagged(scenes, "break").empty();
+    const auto kicked = [&](size_t j) {
+        return j < sections.size() &&
+               (sections[j].label == "groove" || sections[j].label == "drop");
+    };
+    const auto shown_label = [&](size_t own) -> const std::string & {
+        static const std::string kBreak = "break";
+        const DetectedSection &s = sections[own];
+        const bool short_break =
+            break_scenes && s.label == "breakdown" && own > 0 && kicked(own - 1) &&
+            kicked(own + 1) &&
+            s.end_s - s.start_s < params.short_breakdown_bars * 4.0 * beat_s - kPhraseToleranceS;
+        return short_break ? kBreak : s.label;
+    };
     const auto look_at = [&](size_t i, double t_s, long long *phrases_out) {
         const size_t own = own_section(sections, i, phrase_s, params.hold_rule);
         const DetectedSection &s = sections[own];
+        const std::string &label = shown_label(own);
         const long long phrases = phrases_run(phrase_starts, s.start_s, t_s);
         if (phrases_out != nullptr) {
             *phrases_out = phrases;
         }
         const auto key = static_cast<std::uint64_t>(std::llround(s.start_s * 1000.0));
-        const size_t occurrence = occurrence_of(sections, own, phrase_s, params.hold_rule);
-        return std::pair{look_in_section(scenes, params, s.label, occurrence,
+        const size_t occurrence = params.scene_by == SceneBy::phase && s.phase >= 0 &&
+                                          (s.label == "groove" || s.label == "drop")
+                                      ? static_cast<size_t>(s.phase)
+                                      : occurrence_of(sections, own, phrase_s, params.hold_rule);
+        return std::pair{look_in_section(scenes, params, label, occurrence,
                                          phrase_energy(s, phrases), phrases, key),
                          phrases > 0
-                             ? look_in_section(scenes, params, s.label, occurrence,
+                             ? look_in_section(scenes, params, label, occurrence,
                                                phrase_energy(s, phrases - 1), phrases - 1, key)
                              : Look{-1, 0}};
     };
@@ -438,18 +510,73 @@ SceneMix automate_live(const std::vector<Scene> &scenes, const LiveState &state,
     const double phrase_s = 4.0 * state.phrase_bars * beat_s;
     const double into_s = std::max(0.0, inputs.t_s - state.section_start_s);
     const auto phrases = static_cast<long long>(std::floor(into_s / phrase_s + 1e-9));
-    place_fill(mix, params, inputs.section, phrases,
+    const auto ended_phrases = [&](double length_s) {
+        return static_cast<long long>(std::floor(std::max(0.0, length_s / phrase_s - 1e-6)));
+    };
+    // The section whose look this one shows: itself, or (live_resume) the groove or drop before
+    // a short breakdown, its phrases going on from where it ended.
+    const bool resume = params.live_resume && state.section == LiveSection::groove &&
+                        state.has_previous && state.previous_section == LiveSection::breakdown &&
+                        state.previous_length_s < phrase_s - 1e-6 && state.has_earlier &&
+                        (state.earlier_section == LiveSection::groove ||
+                         state.earlier_section == LiveSection::drop);
+    // The look shown by the section resumed (state.earlier_look): itself, or the look it
+    // continued in turn (Batch E6), its phrases going on.
+    const LiveState::LookRecord &origin = state.earlier_look;
+    const std::string label = resume ? live_section_name(origin.section) : inputs.section;
+    const size_t shown_occurrence =
+        resume ? static_cast<size_t>(origin.occurrence) : occurrence(state.section);
+    const int energy = resume ? origin.energy : state.section_energy;
+    const long long shown_phrases =
+        resume ? origin.phrases_before + ended_phrases(state.earlier_length_s) + phrases : phrases;
+    const auto key = resume ? static_cast<std::uint64_t>(origin.key)
+                            : static_cast<std::uint64_t>(state.section_count);
+    place_fill(mix, params, inputs.section, shown_phrases,
                state.section_start_s + static_cast<double>(phrases + 1) * phrase_s, false,
-               inputs.t_s, beat_s, static_cast<std::uint64_t>(state.section_count));
-    const auto key = static_cast<std::uint64_t>(state.section_count);
-    const Look now = look_in_section(scenes, params, inputs.section, occurrence(state.section),
-                                     state.section_energy, phrases, key);
+               inputs.t_s, beat_s, key);
+    const Look now =
+        look_in_section(scenes, params, label, shown_occurrence, energy, shown_phrases, key);
     mix.to = now.scene;
     mix.variant = now.variant;
+    // The look a section ended on (`back` sections before this one).
+    const auto ended_look = [&](LiveSection section, int occ, int energy, double length_s,
+                                int back) {
+        return look_in_section(scenes, params, live_section_name(section), static_cast<size_t>(occ),
+                               energy, ended_phrases(length_s),
+                               static_cast<std::uint64_t>(state.section_count - back));
+    };
+    // With live_resume, a section's look as shown (its look record: a resumed groove shows the
+    // look it continued).
+    const auto shown_look = [&](const LiveState::LookRecord &r, double length_s) {
+        return look_in_section(scenes, params, live_section_name(r.section),
+                               static_cast<size_t>(r.occurrence), r.energy,
+                               r.phrases_before + ended_phrases(length_s),
+                               static_cast<std::uint64_t>(r.key));
+    };
+    // The look the section before ended on, as shown: a breakdown shorter than the commit delay
+    // never showed its own, so then the one before it.
+    const double wait_s = std::clamp(params.live_breakdown_commit_bars, 0, 8) * 4.0 * beat_s;
+    const auto previous_look = [&] {
+        if (wait_s > 0.0 && state.previous_section == LiveSection::breakdown &&
+            state.previous_length_s < wait_s && state.has_earlier) {
+            return params.live_resume ? shown_look(state.earlier_look, state.earlier_length_s)
+                                      : ended_look(state.earlier_section, state.earlier_occurrence,
+                                                   state.earlier_energy, state.earlier_length_s, 2);
+        }
+        return params.live_resume ? shown_look(state.previous_look, state.previous_length_s)
+                                  : ended_look(state.previous_section, state.previous_occurrence,
+                                               state.previous_energy, state.previous_length_s, 1);
+    };
+    const bool waiting = wait_s > 0.0 && state.section == LiveSection::breakdown;
+    if (waiting && state.has_previous && into_s < wait_s) { // Not committed yet.
+        const Look held = previous_look();
+        mix.to = held.scene;
+        mix.variant = held.variant;
+        return mix;
+    }
     if (phrases > 0) {
-        const Look before =
-            look_in_section(scenes, params, inputs.section, occurrence(state.section),
-                            state.section_energy, phrases - 1, key);
+        const Look before = look_in_section(scenes, params, label, shown_occurrence, energy,
+                                            shown_phrases - 1, key);
         if (before != now) { // This phrase began a rotation or a new variation.
             fade_change(mix, before, into_s - static_cast<double>(phrases) * phrase_s, beat_s,
                         params);
@@ -459,19 +586,14 @@ SceneMix automate_live(const std::vector<Scene> &scenes, const LiveState &state,
     if (!state.has_previous || cuts_into(inputs.section)) {
         return mix;
     }
-    const std::string previous_label = live_section_name(state.previous_section);
-    const auto previous_phrases = static_cast<long long>(
-        std::floor(std::max(0.0, state.previous_length_s / phrase_s - 1e-6)));
-    // The look the section before ended on.
-    const Look previous =
-        look_in_section(scenes, params, previous_label,
-                        static_cast<size_t>(state.previous_occurrence), state.previous_energy,
-                        previous_phrases, static_cast<std::uint64_t>(state.section_count - 1));
+    const Look previous = previous_look();
+    // A breakdown that waited crossfades from the end of its wait.
+    const double since_s = waiting ? into_s - wait_s : inputs.since_section_s;
     const double fade_s = std::min(params.crossfade_beats * beat_s, 0.5 * inputs.section_length_s);
-    if (previous != now && fade_s > 0.0 && inputs.since_section_s < fade_s) {
+    if (previous != now && fade_s > 0.0 && since_s < fade_s) {
         mix.from = previous.scene;
         mix.variant_from = previous.variant;
-        mix.to_weight = inputs.since_section_s / fade_s;
+        mix.to_weight = since_s / fade_s;
     }
     return mix;
 }
@@ -571,6 +693,31 @@ std::optional<PaletteRotation> palette_rotation_from_id(const std::string &id) {
     }
     if (id == "scene_list") {
         return PaletteRotation::scene_list;
+    }
+    return std::nullopt;
+}
+
+const char *scene_by_id(SceneBy by) { return by == SceneBy::phase ? "phase" : "occurrence"; }
+
+std::optional<SceneBy> scene_by_from_id(const std::string &id) {
+    if (id == "occurrence") {
+        return SceneBy::occurrence;
+    }
+    if (id == "phase") {
+        return SceneBy::phase;
+    }
+    return std::nullopt;
+}
+
+const char *fill_source_id(FillSource source) {
+    return source == FillSource::events ? "events" : source == FillSource::both ? "both" : "phrase";
+}
+
+std::optional<FillSource> fill_source_from_id(const std::string &id) {
+    for (const FillSource s : {FillSource::phrase, FillSource::events, FillSource::both}) {
+        if (id == fill_source_id(s)) {
+            return s;
+        }
     }
     return std::nullopt;
 }

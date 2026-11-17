@@ -41,6 +41,16 @@
 //   PaletteRotation::all (the default) a scene's palette moves through every palette; with
 //   scene_list, through the scene's own palette_list (or stays on its palette when it has none),
 //   so each scene keeps a colour identity.
+// - File mode, opt-in (Batch D, SPEC 6.6.1): fill_source plays fills over fill events (labelled
+//   with edited sections; detected ones only with detected_events), break_fill over each break;
+//   scene_by phase gives a groove or drop with a phase the candidate at index phase; a breakdown
+//   shorter than short_breakdown_bars between two sections with a kick takes the scenes tagged
+//   "break" when any scene has that tag.
+// - Live mode, opt-in (Batch E): with live_breakdown_commit_bars, a declared breakdown keeps the
+//   look the section before ended on for that many bars, then crossfades as before (a build or
+//   drop declared meanwhile takes over at once, fading from the look that was showing); with
+//   live_resume, a groove after a breakdown shorter than a phrase, when a groove or drop came
+//   before that breakdown, takes up that section's look and goes on with its rotation.
 // - A manual scene overrides the section rules until released. SceneLauncher (below) makes a
 //   newly chosen scene, or the return to the rules, wait for the next bar or phrase (SPEC 7.6:
 //   a cut on the next downbeat), as AutomationParams::launch says.
@@ -83,6 +93,19 @@ enum class PaletteRotation { all, scene_list };
 const char *palette_rotation_id(PaletteRotation rotation); // "all", "scene_list" (files).
 std::optional<PaletteRotation> palette_rotation_from_id(const std::string &id);
 
+// Where file mode's fills come from: phrase ends (as before), fill events (labelled, or
+// detected with detected_events), or both (a phrase-end fill overlapping a fill event is dropped).
+enum class FillSource { phrase, events, both };
+const char *fill_source_id(FillSource source); // "phrase", "events", "both" (files).
+std::optional<FillSource> fill_source_from_id(const std::string &id);
+
+// Which candidate a groove or drop takes: by how many came before (occurrence, as before), or
+// by its phase (SPEC 6.6.1: groove A looks the same each time it returns; sections without a
+// phase count as before).
+enum class SceneBy { occurrence, phase };
+const char *scene_by_id(SceneBy by); // "occurrence", "phase" (files).
+std::optional<SceneBy> scene_by_from_id(const std::string &id);
+
 // How a section shorter than a phrase keeps the scene before it (above).
 enum class HoldRule { strict, tolerant };
 const char *hold_rule_id(HoldRule rule); // "strict", "tolerant" (files).
@@ -104,6 +127,27 @@ struct AutomationParams {
     bool energy_scenes = true;  // File mode: each phrase's energy picks its scene.
     HoldRule hold_rule = HoldRule::tolerant;
     PaletteRotation palette_rotation = PaletteRotation::all;
+    // Live mode: a declared breakdown keeps the look the section before ended on for its first
+    // this many bars, then crossfades as before; a build or drop declared meanwhile takes over at
+    // once. 0: at once (as before). 0 to 8.
+    int live_breakdown_commit_bars = 0;
+    // Live mode: a groove after a breakdown shorter than a phrase, when a groove or drop came
+    // before that breakdown, takes up that section's look (scene, rotation step and variation)
+    // and its rotation goes on from the phrases it had run. Off: the next groove look (as before).
+    bool live_resume = false;
+    // File mode: the analysis's detected breaks and fills reach the engine (labelled ones, from
+    // edited sections, always do). Off until the detection is scored against labels.
+    bool detected_events = false;
+    // File mode: where fills come from (FillSource); a fill event in a groove or drop plays the
+    // fill kind `fill` picks over the event's own start and length.
+    FillSource fill_source = FillSource::phrase;
+    // File mode: what plays over a break event for its whole length (gap: the stop-cut look); off
+    // as before. Never mix (a project asking for it loads as off).
+    PhraseFill break_fill = PhraseFill::off;
+    SceneBy scene_by = SceneBy::occurrence; // File mode (live sections have no phase).
+    // File mode: a breakdown shorter than this between two sections with a kick (grooves or
+    // drops) takes the scenes tagged "break", when any scene carries that tag (opt-in by tag).
+    int short_breakdown_bars = 16;
 };
 
 // Launch quantisation for the manual scene, once a frame. A requested change (a scene, or -1 for

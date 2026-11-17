@@ -140,6 +140,7 @@ void PreviewView::record_params() {
     runtime.grid = config_.grid;
     if (config_.sections != nullptr) {
         runtime.sections = config_.sections->sections;
+        runtime.events = config_.sections->events;
     }
     Result<std::string> line = params_line(config_.version, project_.project(), runtime);
     if (line) {
@@ -1003,7 +1004,7 @@ void PreviewView::draw_scene_editor(std::vector<Scene> &scenes, const ShowFrame 
     ImGui::TextUnformatted("For");
     const ImGuiStyle &style = ImGui::GetStyle();
     const float right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
-    for (const char *label : {"intro", "groove", "breakdown", "build", "drop", "outro"}) {
+    for (const char *label : {"intro", "groove", "breakdown", "build", "drop", "outro", "break"}) {
         const float width =
             ImGui::GetFrameHeight() + style.ItemInnerSpacing.x + ImGui::CalcTextSize(label).x;
         if (ImGui::GetItemRectMax().x + style.ItemSpacing.x + width < right) {
@@ -2441,6 +2442,19 @@ void PreviewView::draw_automation() {
         "A section shorter than a phrase keeps the scene before it. Look past short builds: a "
         "one-bar build shows the build scene for its bar, and the short sections after it go "
         "back to the scene before it. Strict (older): they keep the build scene.");
+    int scene_by = a.scene_by == SceneBy::phase ? 1 : 0;
+    ImGui::SetNextItemWidth(10.0f * em);
+    if (ImGui::Combo("Grooves pick by", &scene_by, "Turn (next scene each time) Phase (A, B) ")) {
+        a.scene_by = scene_by == 1 ? SceneBy::phase : SceneBy::occurrence;
+        changed = true;
+    }
+    ImGui::SetItemTooltip("File mode. Phase: a groove or drop labelled with a phase (A, B...) "
+                          "takes the scene for its phase, so groove A looks the same each time it "
+                          "returns. Sections without a phase take turns as before.");
+    ImGui::SetNextItemWidth(6.0f * em);
+    field(drag_int("Short breakdown under (bars)", &a.short_breakdown_bars, 0.05f, 1, 64, "%d"),
+          "File mode: a breakdown this short between two sections with a kick plays the scenes "
+          "tagged \"break\", when any scene has that tag; otherwise nothing changes.");
     ImGui::SeparatorText("Long sections");
     ImGui::SetNextItemWidth(6.0f * em);
     field(drag_int("Next scene every (phrases)", &a.rotate_every_phrases, 0.05f, 0, 64, "%d"),
@@ -2470,6 +2484,30 @@ void PreviewView::draw_automation() {
     field(drag_double("Fill length (beats)", &a.fill_beats, 0.05f, 0.0, 16.0, "%.1f"),
           "Up to the phrase's end.");
     ImGui::EndDisabled();
+    int fill_source = static_cast<int>(a.fill_source);
+    ImGui::SetNextItemWidth(10.0f * em);
+    if (ImGui::Combo("Fills from", &fill_source, "Phrase ends Fill events Both ")) {
+        a.fill_source = static_cast<FillSource>(fill_source);
+        changed = true;
+    }
+    ImGui::SetItemTooltip("File mode. Fill events: the fills labelled in the labelling mode (or "
+                          "detected, below) play over their own bars instead of phrase ends. "
+                          "Both: phrase ends too, unless one overlaps a fill event.");
+    ImGui::SetNextItemWidth(6.0f * em);
+    if (ImGui::BeginCombo("Over a break", phrase_fill_name(a.break_fill))) {
+        for (const PhraseFill f : kPhraseFills) {
+            if (f != PhraseFill::mix && ImGui::Selectable(phrase_fill_name(f), f == a.break_fill)) {
+                a.break_fill = f;
+                changed = true;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("File mode: what plays over a break (the kick out for a bar or a few) "
+                          "for its whole length. Gap: the stop-cut look.");
+    field(ImGui::Checkbox("Use detected breaks and fills", &a.detected_events),
+          "File mode: the breaks and fills the analysis finds reach the lights. Off: only the "
+          "ones labelled with edited sections (the detection is not scored yet).");
     ImGui::SetNextItemWidth(6.0f * em);
     field(drag_int("Vary every (phrases)", &a.vary_every_phrases, 0.05f, 0, 64, "%d"),
           "The playing scene changes a little this often (its first phrases as made): 0 never.");
@@ -2495,6 +2533,15 @@ void PreviewView::draw_automation() {
           "mid, high), so a groove that fills up or thins out changes with it. File mode; live "
           "mode already judges a groove's energy each phrase.");
     ImGui::TextDisabled("Scenes can also follow it: route the Intensity source.");
+    ImGui::SeparatorText("Live mode");
+    ImGui::SetNextItemWidth(6.0f * em);
+    field(drag_int("Breakdown waits (bars)", &a.live_breakdown_commit_bars, 0.05f, 0, 8, "%d"),
+          "Live mode cannot know how long a breakdown will last: most last under 4 bars (a "
+          "kick dropout). The look before it stays this many bars, then the breakdown scene "
+          "fades in; a build or drop takes over at once. 0: at once.");
+    field(ImGui::Checkbox("Resume a groove after a short break", &a.live_resume),
+          "A groove that returns within a phrase of a breakdown takes up the look it left "
+          "(scene, variation and rotation) instead of the next groove scene.");
     if (changed) {
         project_.edit().automation = a;
         project_.changed();
@@ -2778,7 +2825,8 @@ std::vector<std::uint8_t> PreviewView::audition_bytes(const ShowFrame &frame) co
         live = config_.live->state();
         inputs = inputs_at(*live, frame.t_s);
     } else {
-        inputs = inputs_at(*config_.analysis, config_.grid, frame.t_s, config_.sections.get());
+        inputs = inputs_at(*config_.analysis, config_.grid, frame.t_s, config_.sections.get(),
+                           config_.automation.detected_events);
     }
     inputs.macros = config_.macros;
     Frame out;

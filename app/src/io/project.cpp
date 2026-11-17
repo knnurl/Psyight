@@ -229,6 +229,22 @@ AutomationParams parse_automation(const json &aut) {
         optional<std::string>(aut, "palette_rotation", palette_rotation_id(a.palette_rotation));
     a.palette_rotation =
         from_id_or_throw(palette_rotation_from_id(rotation), "palette rotation", rotation);
+    a.live_breakdown_commit_bars =
+        integer(aut, "live_breakdown_commit_bars", a.live_breakdown_commit_bars, 0, 8);
+    a.live_resume = optional<bool>(aut, "live_resume", a.live_resume);
+    a.detected_events = optional<bool>(aut, "detected_events", a.detected_events);
+    const std::string fill_source =
+        optional<std::string>(aut, "fill_source", fill_source_id(a.fill_source));
+    a.fill_source = from_id_or_throw(fill_source_from_id(fill_source), "fill source", fill_source);
+    const std::string break_fill =
+        optional<std::string>(aut, "break_fill", phrase_fill_id(a.break_fill));
+    a.break_fill = from_id_or_throw(phrase_fill_from_id(break_fill), "break fill", break_fill);
+    if (a.break_fill == PhraseFill::mix) {
+        a.break_fill = PhraseFill::off; // Not allowed over a break.
+    }
+    const std::string scene_by = optional<std::string>(aut, "scene_by", scene_by_id(a.scene_by));
+    a.scene_by = from_id_or_throw(scene_by_from_id(scene_by), "scene by", scene_by);
+    a.short_breakdown_bars = integer(aut, "short_breakdown_bars", a.short_breakdown_bars, 1, 64);
     return a;
 }
 
@@ -252,7 +268,14 @@ json automation_json(const AutomationParams &a) {
             {"energy_dim", finite(a.energy_dim, "energy_dim")},
             {"energy_scenes", a.energy_scenes},
             {"hold_rule", hold_rule_id(a.hold_rule)},
-            {"palette_rotation", palette_rotation_id(a.palette_rotation)}};
+            {"palette_rotation", palette_rotation_id(a.palette_rotation)},
+            {"live_breakdown_commit_bars", a.live_breakdown_commit_bars},
+            {"live_resume", a.live_resume},
+            {"detected_events", a.detected_events},
+            {"fill_source", fill_source_id(a.fill_source)},
+            {"break_fill", phrase_fill_id(a.break_fill)},
+            {"scene_by", scene_by_id(a.scene_by)},
+            {"short_breakdown_bars", a.short_breakdown_bars}};
 }
 
 json scene_json(const Scene &s) {

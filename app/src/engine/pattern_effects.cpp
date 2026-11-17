@@ -61,17 +61,52 @@ class Chase final : public Effect {
     ChaseParams p_;
 };
 
+// Per strip: the turn of its pixels' mean position round the bounding box's centre, 0 at the top
+// and growing clockwise (Wave's turn offset).
+std::vector<double> strip_turns(const Rig &rig) {
+    std::vector<double> sx(rig.strips.size(), 0.0);
+    std::vector<double> sy(rig.strips.size(), 0.0);
+    std::vector<int> n(rig.strips.size(), 0);
+    for (const Pixel &p : rig.pixels) {
+        const auto s = static_cast<size_t>(p.strip);
+        if (s < n.size()) {
+            sx[s] += p.position.x;
+            sy[s] += p.position.y;
+            ++n[s];
+        }
+    }
+    const double cx = 0.5 * (rig.min.x + rig.max.x);
+    const double cy = 0.5 * (rig.min.y + rig.max.y);
+    std::vector<double> turn(rig.strips.size(), 0.0);
+    for (size_t s = 0; s < turn.size(); ++s) {
+        if (n[s] > 0) {
+            const double a = std::atan2(sx[s] / n[s] - cx, sy[s] / n[s] - cy) / (2.0 * kPi);
+            turn[s] = a - std::floor(a);
+        }
+    }
+    return turn;
+}
+
 class Wave final : public Effect {
   public:
     explicit Wave(const WaveParams &p) : p_(p) {}
     const char *name() const override { return "Wave"; }
     void render(const EffectContext &c, std::span<Rgb> out) const override {
-        const std::vector<double> u = map_pixels(c.rig, mapping_of(p_.mapping), c.seed);
+        const Mapping mapping = mapping_of(p_.mapping);
+        const std::vector<double> u = mapping == Mapping::radial && p_.radial_from == 1
+                                          ? strip_radial(c.rig)
+                                          : map_pixels(c.rig, mapping, c.seed);
         const double cycles = clock_cycles(c.in, clock_of(p_.clock), p_.rate);
         const double width = std::clamp(p_.width, 0.01, 1.0);
+        const std::vector<double> strip_turn =
+            p_.turn_offset != 0.0 ? strip_turns(c.rig) : std::vector<double>{};
         for (size_t i = 0; i < out.size(); ++i) {
             const double x = fold_wings(u[i], p_.wings);
-            const double f = frac(p_.spread * x - cycles);
+            double f = frac(p_.spread * x - cycles);
+            if (!strip_turn.empty()) {
+                const auto s = static_cast<size_t>(c.rig.pixels[i].strip);
+                f = frac(f + p_.turn_offset * (s < strip_turn.size() ? strip_turn[s] : 0.0));
+            }
             double v = 0.0;
             switch (p_.shape) {
             case 0: // Sine.
@@ -182,6 +217,14 @@ class Stutter final : public Effect {
                 open = into < 0.0 ? 1.0 : std::exp(-into / release_s);
             }
             break;
+        case 5: // Dark from the section's pre-drop to its end (file mode), else as 4.
+            if (in.predrop_length_s > 0.0) {
+                if (in.in_predrop) {
+                    open = std::exp(-in.predrop_progress * in.predrop_length_s / release_s);
+                }
+                break;
+            }
+            [[fallthrough]];
         case 4: // As 3, at the end of a run of builds taken as one.
             if (in.section == "build" && in.build_end_known && in.build_length_s > 0.0) {
                 const double into = in.since_build_s - (in.build_length_s - p_.gap_beats * beat_s);

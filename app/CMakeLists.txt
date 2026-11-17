@@ -125,7 +125,7 @@ target_link_libraries(psyight_eval PRIVATE psyight_options psyight_lib)
 
 # Reports the file-mode analysis of unlabelled tracks: tempo, grid, kicks, bass statistics.
 add_executable(psyight_analyse src/analyse_main.cpp)
-target_link_libraries(psyight_analyse PRIVATE psyight_options psyight_lib)
+target_link_libraries(psyight_analyse PRIVATE psyight_options psyight_lib nlohmann_json::nlohmann_json)
 
 # Renders whole tracks as shows offline and reports flashes, current, contrast and render cost.
 add_executable(psyight_show_check src/show_check_main.cpp)
@@ -204,7 +204,7 @@ add_executable(psyight_tests tests/test_main.cpp tests/dependency_smoke_test.cpp
                              tests/svg_rig_test.cpp tests/dxf_rig_test.cpp
                              tests/rig_export_test.cpp tests/strip_edit_test.cpp tests/joints_test.cpp
                              tests/hex_effects_test.cpp
-                             tests/show_golden_test.cpp tests/shape_test.cpp tests/presets_golden_test.cpp tests/hex2_effects_test.cpp tests/inputs_golden_test.cpp tests/post_test.cpp tests/link_test.cpp
+                             tests/show_golden_test.cpp tests/shape_test.cpp tests/presets_golden_test.cpp tests/hex2_effects_test.cpp tests/cagan_effects_test.cpp tests/inputs_golden_test.cpp tests/post_test.cpp tests/link_test.cpp
                              tests/build_kit_test.cpp
                              ../firmware/node-f767/src/core/protocol.c
                              ../firmware/node-f767/src/core/node_core.c

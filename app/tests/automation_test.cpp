@@ -390,6 +390,120 @@ SceneMix rotated_at(const TrackAnalysis &a, double t_s, const AutomationParams &
 
 } // namespace
 
+TEST_CASE("automation: grooves by phase: A B A shows the first look again") {
+    // Three groove scenes, so taking turns gives three different looks.
+    std::vector<Scene> scenes(3, default_scenes()[static_cast<size_t>(kGroove)]);
+    TrackAnalysis a = long_groove(); // Three phrases a groove.
+    a.duration_s = 128.0;
+    a.phrase_starts_s.clear();
+    for (double t = 0.0; t < 128.0; t += kPhraseS) {
+        a.phrase_starts_s.push_back(t);
+    }
+    DetectedSection g1{0.0, 38.4, "groove", 1.0};
+    g1.phase = 0;
+    DetectedSection g2{38.4, 76.8, "groove", 1.0};
+    g2.phase = 1;
+    DetectedSection g3{76.8, 115.2, "groove", 1.0};
+    g3.phase = 0;
+    a.sections = {g1, g2, g3, {115.2, 128.0, "breakdown", 1.0}};
+    AutomationParams p;
+    const auto scene_at = [&](double t) {
+        return automate(scenes, a, a.grid, inputs_at(a, a.grid, t), p).to;
+    };
+    CHECK(scene_at(39.0) != scene_at(1.0));
+    CHECK(scene_at(77.0) != scene_at(1.0)); // Taking turns: the third groove, the third scene.
+    p.scene_by = SceneBy::phase;
+    CHECK(scene_at(77.0) == scene_at(1.0)); // A again.
+    CHECK(scene_at(39.0) != scene_at(1.0)); // B.
+    // Rotation inside a section is unchanged: two phrases into A, the next scene.
+    CHECK(scene_at(77.0 + 2 * kPhraseS) != scene_at(77.0));
+    // Sections without a phase take turns as before.
+    for (DetectedSection &sec : a.sections) {
+        sec.phase = -1;
+    }
+    const int by_phase = scene_at(77.0);
+    p.scene_by = SceneBy::occurrence;
+    CHECK(scene_at(77.0) == by_phase);
+}
+
+TEST_CASE("automation: a short breakdown between kicks takes the break scenes, when tagged") {
+    TrackAnalysis a = long_groove();
+    a.duration_s = 128.0;
+    a.phrase_starts_s.clear();
+    for (double t = 0.0; t < 128.0; t += kPhraseS) {
+        a.phrase_starts_s.push_back(t);
+    }
+    // A 12-bar breakdown between two grooves, then a 16-bar one before a build.
+    a.sections = {{0.0, 25.6, "groove", 1.0},  {25.6, 44.8, "breakdown", 1.0},
+                  {44.8, 70.4, "groove", 1.0}, {70.4, 96.0, "breakdown", 1.0},
+                  {96.0, 102.4, "build", 1.0}, {102.4, 128.0, "drop", 1.0}};
+    std::vector<Scene> scenes = default_scenes();
+    const auto scene_at = [&](double t) {
+        return automate(scenes, a, a.grid, inputs_at(a, a.grid, t), AutomationParams{}).to;
+    };
+    const int breakdown = scene_at(30.0);
+    CHECK(breakdown == scene_at(80.0)); // No scene tagged break: as before.
+    Scene tagged = scenes[static_cast<size_t>(kStaccato)];
+    tagged.sections = {"break"};
+    scenes.push_back(tagged);
+    const int break_scene = static_cast<int>(scenes.size()) - 1;
+    CHECK(scene_at(30.0) == break_scene);
+    CHECK(scene_at(80.0) == breakdown); // 16 bars, and a build after it: a main breakdown.
+    // The breakdown crossfades in from the groove's look as before, to the break scene.
+    const SceneMix m = automate(scenes, a, a.grid, inputs_at(a, a.grid, 25.7), AutomationParams{});
+    CHECK(m.to == break_scene);
+    CHECK(m.from == scene_at(25.5));
+}
+
+TEST_CASE("automation: fills from events and over breaks") {
+    TrackAnalysis a = long_groove(); // Phrase-end fills at 25.6 and 51.2 (gap, 2 beats).
+    a.events = {{"fill", 30.0, 1.6}, {"break", 40.0, 3.2}, {"fill", 50.8, 1.6}};
+    AutomationParams p;
+    p.fill = PhraseFill::gap;
+    p.detected_events = true;
+    const auto fill_at = [&](double t) { return rotated_at(a, t, p); };
+    // Phrase ends only (the default): the events change nothing.
+    CHECK(fill_at(25.2).fill == PhraseFill::gap);
+    CHECK(fill_at(30.5).fill == PhraseFill::off);
+    CHECK(fill_at(41.0).fill == PhraseFill::off);
+    CHECK(fill_at(50.5).fill == PhraseFill::gap);
+    // Events: the fill events over their own start and length, no phrase-end fills.
+    p.fill_source = FillSource::events;
+    CHECK(fill_at(25.2).fill == PhraseFill::off);
+    SceneMix m = fill_at(30.5);
+    CHECK(m.fill == PhraseFill::gap);
+    CHECK(m.fill_s == doctest::Approx(1.6));
+    CHECK(m.fill_progress == doctest::Approx(0.5 / 1.6));
+    CHECK(fill_at(31.7).fill == PhraseFill::off);
+    // Both: phrase ends too, but one overlapping a fill event gives way to it.
+    p.fill_source = FillSource::both;
+    CHECK(fill_at(25.2).fill == PhraseFill::gap);
+    CHECK(fill_at(30.5).fill == PhraseFill::gap);
+    CHECK(fill_at(50.5).fill == PhraseFill::off); // The phrase-end fill from 50.4 is dropped.
+    m = fill_at(51.0);
+    CHECK(m.fill == PhraseFill::gap);
+    CHECK(m.fill_progress == doctest::Approx(0.2 / 1.6));
+    // Mix picks one of the five for an event as for a phrase end.
+    p.fill = PhraseFill::mix;
+    CHECK(fill_at(30.5).fill != PhraseFill::off);
+    CHECK(fill_at(30.5).fill != PhraseFill::mix);
+    // Detected events are read only when asked.
+    p.fill = PhraseFill::gap;
+    p.detected_events = false;
+    CHECK(fill_at(30.5).fill == PhraseFill::off);
+    // A gap over a two-bar break, for its whole length.
+    p = AutomationParams{};
+    p.detected_events = true;
+    CHECK(fill_at(41.0).fill == PhraseFill::off);
+    p.break_fill = PhraseFill::gap;
+    m = fill_at(41.0);
+    CHECK(m.fill == PhraseFill::gap);
+    CHECK(m.fill_s == doctest::Approx(3.2));
+    CHECK(m.fill_progress == doctest::Approx(1.0 / 3.2));
+    CHECK(fill_at(43.3).fill == PhraseFill::off);
+    CHECK(fill_at(39.9).fill == PhraseFill::off);
+}
+
 TEST_CASE("automation: long sections rotate their scenes on phrase downbeats") {
     const TrackAnalysis a = long_groove();
     AutomationParams p; // The next scene every 2 phrases, cut.
@@ -438,6 +552,188 @@ TEST_CASE("automation: live mode rotates by phrase_bars phrases from the section
     CHECK(at(10.0 + kPhraseS + 1.0).to == kGroove);
     CHECK(at(10.0 + 2 * kPhraseS + 0.01).to == kStaccato);
     CHECK(at(10.0 + 4 * kPhraseS + 0.01).to == kGroove);
+}
+
+namespace {
+
+// A live state locked at 150 BPM, phrases of 8 bars (12.8 s).
+LiveState live_locked() {
+    LiveState s;
+    s.tempo_known = true;
+    s.locked = true;
+    s.period_s = kBeatS;
+    s.phrase_bars = 8;
+    return s;
+}
+
+// A live section change, as LiveBeat::set_section makes it.
+void enter(LiveState &s, LiveSection section, double start_s) {
+    s.earlier_look = s.previous_look;
+    s.previous_look = s.look;
+    if (s.previous_look.energy < 0) {
+        s.previous_look.energy = s.section_energy;
+    }
+    s.has_earlier = s.has_previous;
+    s.earlier_section = s.previous_section;
+    s.earlier_occurrence = s.previous_occurrence;
+    s.earlier_energy = s.previous_energy;
+    s.earlier_length_s = s.previous_length_s;
+    s.has_previous = s.section_count > 0;
+    s.previous_section = s.section;
+    s.previous_occurrence = std::max(0, s.section_occurrences[static_cast<size_t>(s.section)] - 1);
+    s.previous_energy = s.section_energy;
+    s.previous_length_s = std::max(0.0, start_s - s.section_start_s);
+    ++s.section_occurrences[static_cast<size_t>(section)];
+    s.section = section;
+    s.section_start_s = start_s;
+    ++s.section_count;
+    const double phrase_s = 4.0 * s.phrase_bars * s.period_s;
+    if (section == LiveSection::groove && s.has_previous &&
+        s.previous_section == LiveSection::breakdown && s.previous_length_s < phrase_s - 1e-6 &&
+        s.has_earlier &&
+        (s.earlier_section == LiveSection::groove || s.earlier_section == LiveSection::drop)) {
+        s.look = s.earlier_look;
+        s.look.phrases_before +=
+            static_cast<long long>(std::floor(std::max(0.0, s.earlier_length_s / phrase_s - 1e-6)));
+        s.look.continued = true;
+    } else {
+        s.look = {section, std::max(0, s.section_occurrences[static_cast<size_t>(section)] - 1),
+                  -1,      s.section_count,
+                  0,       false};
+    }
+}
+
+constexpr double kBarS = 4 * kBeatS;
+
+} // namespace
+
+TEST_CASE("automation: live breakdown commit delay") {
+    const std::vector<Scene> scenes = default_scenes();
+    // A groove of two phrases from 10 s, then a breakdown from 35.6 s.
+    LiveState groove = live_locked();
+    enter(groove, LiveSection::groove, 10.0);
+    LiveState breakdown = groove;
+    enter(breakdown, LiveSection::breakdown, 35.6);
+    for (const int bars : {0, 4}) {
+        CAPTURE(bars);
+        AutomationParams p;
+        p.live_breakdown_commit_bars = bars;
+        const auto at = [&](const LiveState &s, double t) {
+            return automate_live(scenes, s, inputs_at(s, t), p);
+        };
+        const SceneMix ended = at(groove, 35.59); // The look the groove ended on.
+        const SceneMix early = at(breakdown, 35.6 + 0.1);
+        if (bars == 0) { // As before: the breakdown's scene at once, crossfading in.
+            CHECK(early.to != ended.to);
+            CHECK(early.from == ended.to);
+        } else { // The groove's look stays through the wait, no fade.
+            for (const double into : {0.1, 2.0 * kBarS, 4.0 * kBarS - 0.05}) {
+                const SceneMix m = at(breakdown, 35.6 + into);
+                CHECK(m.to == ended.to);
+                CHECK(m.variant == ended.variant);
+                CHECK(m.from == -1);
+            }
+            // Then the breakdown's scene crossfades in from the groove's.
+            const SceneMix after = at(breakdown, 35.6 + 4.0 * kBarS + 0.1);
+            CHECK(after.to == at(breakdown, 35.6 + 6.0 * kBarS).to);
+            CHECK(after.to != ended.to);
+            CHECK(after.from == ended.to);
+            CHECK(after.to_weight < 0.2);
+        }
+        // A build declared in the breakdown's third bar takes over at once, from the look that
+        // was showing.
+        LiveState build = breakdown;
+        enter(build, LiveSection::build, 35.6 + 3.0 * kBarS);
+        const SceneMix b = at(build, 35.6 + 3.0 * kBarS + 0.1);
+        CHECK(b.to == kBuild);
+        CHECK(b.from == (bars == 0 ? early.to : ended.to));
+    }
+}
+
+TEST_CASE("automation: live resumed groove") {
+    const std::vector<Scene> scenes = default_scenes();
+    // Groove 1 from 10 s for a phrase and a half (its last look: phrase 1), a breakdown of
+    // `break_bars` bars, then groove 2.
+    const auto run = [&](double break_bars, AutomationParams p) {
+        LiveState s = live_locked();
+        enter(s, LiveSection::groove, 10.0);
+        const double g1_end = 10.0 + 1.5 * kPhraseS;
+        const SceneMix last = automate_live(scenes, s, inputs_at(s, g1_end - 0.01), p);
+        enter(s, LiveSection::breakdown, g1_end);
+        const double g2 = g1_end + break_bars * kBarS;
+        enter(s, LiveSection::groove, g2);
+        return std::pair{last, [=, &scenes](double into_s) {
+                             return automate_live(scenes, s, inputs_at(s, g2 + into_s), p);
+                         }};
+    };
+    AutomationParams resume;
+    resume.live_resume = true;
+    {
+        // Six bars of breakdown: groove 2 takes up groove 1's look, and its rotation goes on
+        // from groove 1's phrases (rotate every 2: groove 1 ended in phrase 1, step 0; groove 2's
+        // phrase 1 is phrase 2, step 1).
+        const auto [last, at] = run(6.0, resume);
+        CHECK(at(0.1).to == last.to);
+        CHECK(at(0.1).variant == last.variant);
+        LiveState g1 = live_locked();
+        enter(g1, LiveSection::groove, 10.0);
+        const SceneMix g1_phrase2 =
+            automate_live(scenes, g1, inputs_at(g1, 10.0 + 2 * kPhraseS + 0.1), resume);
+        CHECK(g1_phrase2.to != last.to);
+        CHECK(at(kPhraseS + 0.1).to == g1_phrase2.to);
+        CHECK(at(kPhraseS + 0.1).variant == g1_phrase2.variant);
+        // Off (the default): the next groove look.
+        const auto [last_off, at_off] = run(6.0, AutomationParams{});
+        CHECK(last_off.to == last.to);
+        CHECK(at_off(0.1).to != last.to);
+    }
+    {
+        // A breakdown of two phrases is a real one: not resumed.
+        const auto [last, at] = run(16.0, resume);
+        const auto [last_off, at_off] = run(16.0, AutomationParams{});
+        CHECK(at(0.1).to == at_off(0.1).to);
+        CHECK(at(0.1).variant == at_off(0.1).variant);
+    }
+    {
+        // With the commit delay at 4 bars and resume on, a 3-bar breakdown never changes the
+        // scene: groove, breakdown, groove all show groove 1's last look.
+        AutomationParams both = resume;
+        both.live_breakdown_commit_bars = 4;
+        LiveState s = live_locked();
+        enter(s, LiveSection::groove, 10.0);
+        const double g1_end = 10.0 + 1.5 * kPhraseS;
+        const SceneMix last = automate_live(scenes, s, inputs_at(s, g1_end - 0.01), both);
+        enter(s, LiveSection::breakdown, g1_end);
+        for (double t = g1_end; t < g1_end + 3 * kBarS; t += 0.2) {
+            CHECK(automate_live(scenes, s, inputs_at(s, t), both).to == last.to);
+        }
+        enter(s, LiveSection::groove, g1_end + 3 * kBarS);
+        CHECK(automate_live(scenes, s, inputs_at(s, g1_end + 3 * kBarS + 0.1), both).to == last.to);
+    }
+}
+
+TEST_CASE("automation: live resume through a chain of short breaks keeps the look shown") {
+    const std::vector<Scene> scenes = default_scenes();
+    AutomationParams resume;
+    resume.live_resume = true;
+    // Groove 1 a phrase and a half from 10 s, then breakdown, groove, breakdown, groove, each
+    // break 3 bars and each groove between them 4 bars.
+    LiveState s = live_locked();
+    enter(s, LiveSection::groove, 10.0);
+    double t = 10.0 + 1.5 * kPhraseS;
+    const SceneMix shown = automate_live(scenes, s, inputs_at(s, t - 0.01), resume);
+    for (int k = 0; k < 2; ++k) {
+        enter(s, LiveSection::breakdown, t);
+        t += 3 * kBarS;
+        enter(s, LiveSection::groove, t);
+        CAPTURE(k);
+        const SceneMix m = automate_live(scenes, s, inputs_at(s, t + 0.1), resume);
+        CHECK(m.to == shown.to); // The second break resumes it too (E2 alone did not).
+        CHECK(s.look.continued);
+        CHECK(s.look.key == 1);
+        t += 4 * kBarS;
+    }
+    CHECK(s.look.phrases_before == 1); // Groove 1 ended in its phrase 1; the 4-bar groove adds 0.
 }
 
 TEST_CASE("automation: phrase-end fills in long grooves, before rotations, not at the end") {

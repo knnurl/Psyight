@@ -23,7 +23,43 @@
 // --sections-eval scores the detection against the sections labelled in the labelling mode, for
 // every track marked done (folders searched as the labelling mode does): boundary precision,
 // recall and F within one bar, the share of bars with the same label, and whether the detected
-// phrase grid lines up with a labelled one; then the totals over the tracks.
+// phrase grid lines up with a labelled one; then the totals over the tracks. With --split, each
+// track line ends in T (tune) or H (held out), the fixed split of docs/PLAN_SECTIONS_BATCHES.md 1.1
+// (held_out_track), and the totals follow for each set with its tracks per tempo band. --scores
+// adds a line per track and a block after the totals (each set's too with --split): boundaries on
+// the right bar (the labelled boundary's own bar), hit rates within 0.5 s and 3 s (all matched one
+// to one), the signed offset in bars of the nearest detected boundary within 4 bars of each
+// labelled one, recall and offsets for kick-change boundaries (the Viterbi kick state differs in
+// the bars either side) and kick-continuous ones, recall per labelled transition (under 5 cases
+// pooled as other), the confusion of bars by labelled and detected kind (a predrop counts as the
+// section before it), and the detected over labelled boundary count per track with its median.
+// --json <file> writes the --param overrides, one row per track (its set, tempo band and every
+// score) and the totals for all, tune and held out, under the printed names in snake case, so
+// two runs can be diffed by a script.
+// --only tune|held_out scores one set of the split alone (a sweep tunes on the tune set without
+// running the held-out tracks). --exclude <audio> (repeatable) leaves a file out of --sections-eval
+// and --labels-stats (a second labelled copy of a track). --labels-stats <audio or folder>
+// [more...] reads the labels of the tracks marked done, without analysis (the audio is decoded only
+// for its length): per track its tempo, sections per minute, what else is labelled and its set (T
+// or H); then, over all tracks and per tempo band (under 160, 160 to 175, over 175 BPM, a stand-in
+// for subgenre), the median sections per minute, section lengths in bars per label (bars between
+// nearest downbeats), the bars since the previous boundary (from bar 1 for the first) by their
+// place on the 4 and 8-bar lines, breakdown lengths by what follows once builds and pre-drops are
+// passed, and how many tracks carry a labelled phrase grid, phases, roles and events; and the
+// labelled drops: their length (1, 2, 3 to 4, 5 to 8, 9 to 16, over 16 bars), the section before
+// (its label and length) and the one after.
+// --drops <audio or folder> [more...] (with --exclude, --param) analyses the tracks marked done
+// and prints the detector's view of every labelled drop, of the groove after a drop and of a
+// groove after a build (drops_study), then counts and medians per kind. Read-only.
+// --kick-coverage <audio or folder> [more...] [--labelled-only] (Batch H1, read-only) prints per
+// track the share of grid beats with a detected kick in the kick-on bars and in the labelled
+// grooves and drops, and at the beats there without one whether the click sounds like a kick
+// (kick_coverage).
+// --param <id>=<value> (repeatable, every mode) sets a section parameter declared by
+// declare_section_params, for example --param section.texture_step=1.2; an unknown id or a value
+// outside the declared range is an error. The overrides are printed on the first line.
+// --texture-step x stays as before (unchecked); it cannot be combined with
+// --param section.texture_step.
 
 #include "analysis/bass_tracker.h"
 #include "analysis/beat_tracker.h"
@@ -39,14 +75,18 @@
 #include "io/stems.h"
 #include "io/track_library.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cwchar>
 #include <cwctype>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <optional>
 #include <string>
@@ -374,6 +414,9 @@ int analyse(const std::filesystem::path &audio_path, const TrackAnalysisOptions 
 
 } // namespace
 
+// The trackers' parameters from --param (beat.*, bass.*), for every mode that analyses tracks.
+static TrackAnalysisOptions g_tracker_options;
+
 struct SectionStats {
     double per_minute = 0.0;
     double median_bars = 0.0;
@@ -382,10 +425,14 @@ struct SectionStats {
     double flips_per_minute = 0.0;
 };
 
-std::optional<SectionStats> section_report(const std::filesystem::path &path) {
+std::optional<SectionStats> section_report(const std::filesystem::path &path,
+                                           const SectionParams &section_params) {
     TrackAnalysisOptions options;
     options.source =
         analysis_stems_exist(stem_paths_for(path)) ? AnalysisSource::stems : AnalysisSource::mix;
+    options.sections = section_params;
+    options.beats = g_tracker_options.beats;
+    options.bass = g_tracker_options.bass;
     const Result<TrackAnalysis> analysis = analyse_track(path, options);
     if (!analysis || analysis.value().beats.bpm <= 0.0) {
         std::printf("%-60s  no tempo\n", path_to_utf8(path.filename()).substr(0, 60).c_str());
@@ -417,7 +464,7 @@ std::optional<SectionStats> section_report(const std::filesystem::path &path) {
     s.median_bars = median(lengths);
     s.on_grid = boundaries > 0 ? static_cast<double>(on_grid) / boundaries : 1.0;
     if (const Result<std::vector<SectionBar>> bars =
-            section_bars(a.mix_features, a.beats, &a.residual);
+            section_bars(a.mix_features, a.beats, &a.residual, section_params);
         bars) {
         int flips = 0;
         for (size_t m = 1; m < bars.value().size(); ++m) {
@@ -434,7 +481,7 @@ std::optional<SectionStats> section_report(const std::filesystem::path &path) {
     return s;
 }
 
-int sections_report(const std::vector<std::wstring> &paths) {
+int sections_report(const std::vector<std::wstring> &paths, const SectionParams &section_params) {
     std::vector<std::filesystem::path> files;
     for (const std::wstring &p : paths) {
         const std::filesystem::path path(p);
@@ -460,7 +507,7 @@ int sections_report(const std::vector<std::wstring> &paths) {
     std::vector<double> on_grid;
     std::vector<double> flips;
     for (const std::filesystem::path &file : files) {
-        if (const std::optional<SectionStats> s = section_report(file); s) {
+        if (const std::optional<SectionStats> s = section_report(file, section_params); s) {
             per_minute.push_back(s->per_minute);
             median_bars.push_back(s->median_bars);
             short_sections.push_back(s->short_sections);
@@ -473,6 +520,16 @@ int sections_report(const std::vector<std::wstring> &paths) {
                 per_minute.size(), median(per_minute), median(median_bars), median(short_sections),
                 100.0 * median(on_grid), median(flips));
     return per_minute.empty() ? 1 : 0;
+}
+
+// The Viterbi kick state of the analysis's bar holding t (bar_s long): K, - or ? (no bar).
+char kick_at(const TrackAnalysis &a, double bar_s, double t) {
+    for (const SectionBar &b : a.section_bars) {
+        if (t >= b.start_s && t < b.start_s + bar_s) {
+            return b.kick ? 'K' : '-';
+        }
+    }
+    return '?';
 }
 
 // --detail: every labelled boundary (L) and every detected one (D) with its change, its bar
@@ -490,14 +547,6 @@ void print_boundary_detail(const Labels &l, const std::vector<SectionLabel> &det
         }
         return false;
     };
-    const auto kick_at = [&](double t) {
-        for (const SectionBar &b : a.section_bars) {
-            if (t >= b.start_s && t < b.start_s + bar_s) {
-                return b.kick ? 'K' : '-';
-            }
-        }
-        return '?';
-    };
     const LabelPhrases phrases =
         l.phrases.set ? l.phrases : LabelPhrases{true, l.grid.first_downbeat_s, 8};
     const auto print = [&](char kind, const std::vector<SectionLabel> &list,
@@ -508,16 +557,173 @@ void print_boundary_detail(const Labels &l, const std::vector<SectionLabel> &det
             std::printf("    %c %8.2f s  %-9s -> %-9s  bar %4lld  in phrase %d  %s  kick %c%c\n",
                         kind, t, list[i - 1].label.c_str(), list[i].label.c_str(),
                         bar_index_at(l.grid, t + 1e-6) + 1, bar_in_phrase(l.grid, eight, t + 1e-6),
-                        near_one(other, t) ? "hit " : "miss", kick_at(t - 0.5 * bar_s),
-                        kick_at(t + 0.5 * bar_s));
+                        near_one(other, t) ? "hit " : "miss", kick_at(a, bar_s, t - 0.5 * bar_s),
+                        kick_at(a, bar_s, t + 0.5 * bar_s));
         }
     };
     print('L', l.sections, detected);
     print('D', detected, l.sections);
 }
 
-int sections_eval(const std::vector<std::wstring> &paths, bool detail,
-                  const SectionParams &section_params) {
+// Tempo bands, as a stand-in for subgenre: under 160, 160 to 175, over 175 BPM.
+constexpr const char *kTempoBands[] = {"under 160 BPM", "160 to 175 BPM", "over 175 BPM"};
+int tempo_band(double bpm) { return bpm < 160.0 ? 0 : bpm <= 175.0 ? 1 : 2; }
+
+// --sections-eval's sums over a set of tracks: all, tune or held out (--split).
+struct EvalTotals {
+    int tracks = 0;
+    SectionScore score;
+    int phrase_tracks = 0;
+    int phrase_agree = 0;
+    std::array<int, 3> tempo_bands{}; // Tracks per kTempoBands, by the labelled tempo.
+    BoundaryScores boundaries;
+    std::vector<double> count_ratios; // Detected over labelled boundaries, per track.
+};
+constexpr const char *kSetNames[] = {"All", "Tune", "Held out"};
+
+struct EvalFlags {
+    bool detail = false;        // --detail
+    bool split = false;         // --split
+    bool scores = false;        // --scores
+    int only = -1;              // --only: 0 the tune set, 1 the held-out set; -1 both.
+    std::filesystem::path json; // --json <file>; empty: none.
+};
+
+// --json: the figures --scores prints, under their printed names in snake case.
+nlohmann::json scores_json(const SectionScore &s, const BoundaryScores &b) {
+    nlohmann::json j;
+    j["labelled"] = s.labelled_boundaries;
+    j["detected"] = s.detected_boundaries;
+    j["boundaries_p"] = s.precision();
+    j["boundaries_r"] = s.recall();
+    j["boundaries_f"] = s.f1();
+    j["bars_labelled_alike"] = s.bar_accuracy();
+    const auto hits = [&](const char *name, const BoundaryHits &h) {
+        j[std::string(name) + "_p"] = h.precision();
+        j[std::string(name) + "_r"] = h.recall();
+        j[std::string(name) + "_f"] = h.f1();
+    };
+    hits("right_bar", b.right_bar);
+    hits("within_0_5_s", b.within_half_s);
+    hits("within_3_s", b.within_3_s);
+    const auto kind = [&](const char *name, const BoundaryOffsets &o) {
+        j[name] = {{"labelled", o.labelled},
+                   {"recall_within_a_bar", o.recall()},
+                   {"offsets_minus_4_to_plus_4", o.bars},
+                   {"none", o.none}};
+    };
+    kind("all_boundaries", b.all);
+    kind("kick_change", b.kick_change);
+    kind("kick_continuous", b.kick_continuous);
+    nlohmann::json transitions = nlohmann::json::object();
+    for (const auto &[name, counts] : b.transitions) {
+        transitions[name] = {{"labelled", counts.first}, {"matched", counts.second}};
+    }
+    j["by_transition"] = transitions;
+    nlohmann::json confusion = nlohmann::json::object();
+    for (size_t r = 0; r < kSectionKinds; ++r) {
+        for (size_t c = 0; c < kSectionKinds; ++c) {
+            confusion[kSectionNames[r]][kSectionNames[c]] = b.confusion[r][c];
+        }
+    }
+    j["confusion"] = confusion;
+    return j;
+}
+
+nlohmann::json totals_json(const EvalTotals &t) {
+    nlohmann::json j = scores_json(t.score, t.boundaries);
+    j["tracks"] = t.tracks;
+    j["phrase_grid_agrees"] = t.phrase_agree;
+    j["phrase_grid_labelled"] = t.phrase_tracks;
+    j["count_ratio_median"] = median(t.count_ratios);
+    for (size_t band = 0; band < t.tempo_bands.size(); ++band) {
+        j["tracks_by_tempo_band"][kTempoBands[band]] = t.tempo_bands[band];
+    }
+    return j;
+}
+
+std::string offsets_text(const BoundaryOffsets &o) {
+    std::string text;
+    char item[32];
+    for (int k = -kOffsetBars; k <= kOffsetBars; ++k) {
+        std::snprintf(item, sizeof(item), " %+d: %d", k,
+                      o.bars[static_cast<size_t>(k + kOffsetBars)]);
+        text += item;
+    }
+    std::snprintf(item, sizeof(item), ", none: %d", o.none);
+    return text + item;
+}
+
+// The --scores block for one set of tracks.
+void print_boundary_scores(const char *set, const EvalTotals &t) {
+    const BoundaryScores &b = t.boundaries;
+    std::printf(
+        "%s, %d track%s: right bar P %.2f R %.2f F %.2f; within 0.5 s P %.2f R %.2f F %.2f; "
+        "within 3 s P %.2f R %.2f F %.2f; count ratio median %.2f\n",
+        set, t.tracks, t.tracks == 1 ? "" : "s", b.right_bar.precision(), b.right_bar.recall(),
+        b.right_bar.f1(), b.within_half_s.precision(), b.within_half_s.recall(),
+        b.within_half_s.f1(), b.within_3_s.precision(), b.within_3_s.recall(), b.within_3_s.f1(),
+        median(t.count_ratios));
+    const auto kind = [](const char *name, const BoundaryOffsets &o) {
+        std::printf(
+            "  %s, %d labelled: recall within a bar %.2f; offsets (detected minus labelled, "
+            "bars)%s\n",
+            name, o.labelled, o.recall(), offsets_text(o).c_str());
+    };
+    kind("all boundaries", b.all);
+    kind("kick change", b.kick_change);
+    kind("kick-continuous", b.kick_continuous);
+    std::vector<std::pair<std::string, std::pair<int, int>>> transitions;
+    std::pair<int, int> other{0, 0};
+    for (const auto &[name, counts] : b.transitions) {
+        if (counts.first < 5) {
+            other.first += counts.first;
+            other.second += counts.second;
+        } else {
+            transitions.emplace_back(name, counts);
+        }
+    }
+    std::stable_sort(transitions.begin(), transitions.end(),
+                     [](const auto &x, const auto &y) { return x.second.first > y.second.first; });
+    if (other.first > 0) {
+        transitions.emplace_back("other", other);
+    }
+    std::printf("  by transition (recall within a bar, of labelled):");
+    for (const auto &[name, counts] : transitions) {
+        std::printf(" %s %.2f of %d;", name.c_str(), 1.0 * counts.second / counts.first,
+                    counts.first);
+    }
+    std::printf("\n  confusion (bars; rows labelled, columns detected):\n    %-9s", "");
+    for (size_t c = 0; c < kSectionKinds; ++c) {
+        std::printf(" %9s", kSectionNames[c]);
+    }
+    std::printf("\n");
+    for (size_t r = 0; r < kSectionKinds; ++r) {
+        std::printf("    %-9s", kSectionNames[r]);
+        for (size_t c = 0; c < kSectionKinds; ++c) {
+            std::printf(" %9d", b.confusion[r][c]);
+        }
+        std::printf("\n");
+    }
+    const auto row = [&](size_t r) {
+        int n = 0;
+        for (const int v : b.confusion[r]) {
+            n += v;
+        }
+        return n;
+    };
+    constexpr size_t kGroove = 1;
+    constexpr size_t kDrop = 4;
+    std::printf("  labelled drop bars detected as groove: %.0f%% of %d; labelled groove bars "
+                "detected as drop: %.0f%% of %d (SPEC 18 A9)\n",
+                100.0 * b.confusion[kDrop][kGroove] / std::max(1, row(kDrop)), row(kDrop),
+                100.0 * b.confusion[kGroove][kDrop] / std::max(1, row(kGroove)), row(kGroove));
+}
+
+// The tracks named, then those under the folders (searched as the labelling mode does), less
+// the excluded files (--exclude, the same file by any path).
+std::vector<TrackEntry> tracks_from(const std::vector<std::wstring> &paths,
+                                    const std::vector<std::filesystem::path> &excludes) {
     std::vector<std::filesystem::path> folders;
     std::vector<TrackEntry> tracks;
     for (const std::wstring &p : paths) {
@@ -535,13 +741,26 @@ int sections_eval(const std::vector<std::wstring> &paths, bool detail,
     for (TrackEntry &t : scan_track_folders(folders)) {
         tracks.push_back(std::move(t));
     }
-    SectionScore total;
+    std::erase_if(tracks, [&](const TrackEntry &t) {
+        return std::any_of(excludes.begin(), excludes.end(), [&](const std::filesystem::path &x) {
+            std::error_code error;
+            return std::filesystem::equivalent(t.path, x, error);
+        });
+    });
+    return tracks;
+}
+
+int sections_eval(const std::vector<std::wstring> &paths, const EvalFlags &flags,
+                  const SectionParams &section_params, const ParamValues &overrides,
+                  const std::vector<std::filesystem::path> &excludes) {
+    nlohmann::json json_tracks = nlohmann::json::array();
+    const std::vector<TrackEntry> tracks = tracks_from(paths, excludes);
+    std::array<EvalTotals, 3> totals; // All, tune, held out.
     DetailScore detail_total;
-    int phrase_tracks = 0;
-    int phrase_agree = 0;
-    int scored = 0;
     for (const TrackEntry &track : tracks) {
-        if (track.status != LabelStatus::done) {
+        if (track.status != LabelStatus::done ||
+            (flags.only >= 0 &&
+             held_out_track(path_to_utf8(track.path.filename())) != (flags.only == 1))) {
             continue;
         }
         const Result<Labels> labels = load_labels(labels_path_for(track.path));
@@ -553,6 +772,8 @@ int sections_eval(const std::vector<std::wstring> &paths, bool detail,
         options.source = analysis_stems_exist(stem_paths_for(track.path)) ? AnalysisSource::stems
                                                                           : AnalysisSource::mix;
         options.sections = section_params;
+        options.beats = g_tracker_options.beats;
+        options.bass = g_tracker_options.bass;
         const Result<TrackAnalysis> analysis = analyse_track(track.path, options);
         if (!analysis) {
             std::printf("%-50s  %s\n", track.name.substr(0, 50).c_str(),
@@ -562,8 +783,24 @@ int sections_eval(const std::vector<std::wstring> &paths, bool detail,
         const TrackAnalysis &a = analysis.value();
         const std::vector<SectionLabel> detected = sections_from_detection(a.sections, l.grid);
         const SectionScore s = score_sections(l.sections, detected, l.grid, a.duration_s);
-        total += s;
-        ++scored;
+        const double label_bar_s = bar_length_s(l.grid);
+        const BoundaryScores boundaries =
+            score_boundaries(l.sections, detected, l.grid, a.duration_s, [&](double t) {
+                const char before = kick_at(a, label_bar_s, t - 0.5 * label_bar_s);
+                const char after = kick_at(a, label_bar_s, t + 0.5 * label_bar_s);
+                return before != '?' && after != '?' && before != after;
+            });
+        const bool held_out = held_out_track(path_to_utf8(track.path.filename()));
+        EvalTotals *const sets[] = {&totals[0], &totals[held_out ? 2 : 1]};
+        for (EvalTotals *t : sets) {
+            t->score += s;
+            t->boundaries += boundaries;
+            if (s.labelled_boundaries > 0) {
+                t->count_ratios.push_back(1.0 * s.detected_boundaries / s.labelled_boundaries);
+            }
+            ++t->tracks;
+            ++t->tempo_bands[static_cast<size_t>(tempo_band(l.grid.bpm))];
+        }
         std::string phrase = "phrase grid not labelled";
         if (l.phrases.set && a.beats.bpm > 0.0) {
             const double bar_s = 4.0 * 60.0 / a.beats.bpm;
@@ -575,16 +812,21 @@ int sections_eval(const std::vector<std::wstring> &paths, bool detail,
             const long long bars = std::max(1, l.phrases.bars);
             const long long wrapped = ((off % bars) + bars) % bars;
             const long long shift = wrapped > bars / 2 ? wrapped - bars : wrapped;
-            ++phrase_tracks;
-            phrase_agree += shift == 0;
+            for (EvalTotals *t : sets) {
+                ++t->phrase_tracks;
+                t->phrase_agree += shift == 0;
+            }
             phrase = shift == 0 ? "phrase grid agrees"
                                 : "phrase grid off by " + std::to_string(shift) + " bars";
         }
         std::printf("%-50s  boundaries P %.2f R %.2f F %.2f (%d labelled, %d detected)  bars %.0f%%"
-                    "  %s  (%s)\n",
+                    "  %s  (%s)%s\n",
                     track.name.substr(0, 50).c_str(), s.precision(), s.recall(), s.f1(),
                     s.labelled_boundaries, s.detected_boundaries, 100.0 * s.bar_accuracy(),
-                    phrase.c_str(), options.source == AnalysisSource::stems ? "stems" : "mix");
+                    phrase.c_str(), options.source == AnalysisSource::stems ? "stems" : "mix",
+                    !flags.split ? ""
+                    : held_out   ? "  H"
+                                 : "  T");
         {
             std::vector<EventLabel> found;
             for (const DetectedEvent &e : a.events) {
@@ -601,20 +843,61 @@ int sections_eval(const std::vector<std::wstring> &paths, bool detail,
                             d.detected_events);
             }
         }
-        if (detail) {
+        {
+            nlohmann::json row = scores_json(s, boundaries);
+            row["name"] = track.name;
+            row["set"] = held_out ? "held_out" : "tune";
+            row["bpm"] = l.grid.bpm;
+            row["tempo_band"] = kTempoBands[tempo_band(l.grid.bpm)];
+            row["source"] = options.source == AnalysisSource::stems ? "stems" : "mix";
+            row["phrase_grid"] = phrase;
+            row["count_ratio"] =
+                s.labelled_boundaries > 0
+                    ? nlohmann::json(1.0 * s.detected_boundaries / s.labelled_boundaries)
+                    : nlohmann::json(nullptr);
+            json_tracks.push_back(std::move(row));
+        }
+        if (flags.scores) {
+            std::printf("%-50s  right bar P %.2f R %.2f F %.2f; within 0.5 s F %.2f, within 3 s F "
+                        "%.2f; kick change recall %.2f of %d, kick-continuous %.2f of %d; count "
+                        "ratio %.2f\n",
+                        "", boundaries.right_bar.precision(), boundaries.right_bar.recall(),
+                        boundaries.right_bar.f1(), boundaries.within_half_s.f1(),
+                        boundaries.within_3_s.f1(), boundaries.kick_change.recall(),
+                        boundaries.kick_change.labelled, boundaries.kick_continuous.recall(),
+                        boundaries.kick_continuous.labelled,
+                        s.labelled_boundaries > 0
+                            ? 1.0 * s.detected_boundaries / s.labelled_boundaries
+                            : 0.0);
+        }
+        if (flags.detail) {
             print_boundary_detail(l, detected, a);
         }
         std::fflush(stdout);
     }
-    if (scored == 0) {
+    const EvalTotals &all = totals[0];
+    if (all.tracks == 0) {
         std::printf("No track marked done (label sections in the app: View > Label sections, then "
                     "Done).\n");
         return 1;
     }
     std::printf("\nOver %d track%s: boundaries within a bar P %.2f R %.2f F %.2f; %.0f%% of bars "
                 "labelled alike; phrase grid agrees on %d of %d labelled\n",
-                scored, scored == 1 ? "" : "s", total.precision(), total.recall(), total.f1(),
-                100.0 * total.bar_accuracy(), phrase_agree, phrase_tracks);
+                all.tracks, all.tracks == 1 ? "" : "s", all.score.precision(), all.score.recall(),
+                all.score.f1(), 100.0 * all.score.bar_accuracy(), all.phrase_agree,
+                all.phrase_tracks);
+    if (flags.split) {
+        for (size_t set = 1; set < totals.size(); ++set) {
+            const EvalTotals &t = totals[set];
+            std::printf("%s, %d track%s (%s %d, %s %d, %s %d): boundaries within a bar P %.2f "
+                        "R %.2f F %.2f; %.0f%% of bars labelled alike; phrase grid agrees on %d of "
+                        "%d labelled\n",
+                        kSetNames[set], t.tracks, t.tracks == 1 ? "" : "s", kTempoBands[0],
+                        t.tempo_bands[0], kTempoBands[1], t.tempo_bands[1], kTempoBands[2],
+                        t.tempo_bands[2], t.score.precision(), t.score.recall(), t.score.f1(),
+                        100.0 * t.score.bar_accuracy(), t.phrase_agree, t.phrase_tracks);
+        }
+    }
     if (detail_total.labelled()) {
         std::printf("Finer detail: phases %.2f agree, roles %.0f%% of %d bars, events P %.2f "
                     "R %.2f (%d labelled)\n",
@@ -625,7 +908,602 @@ int sections_eval(const std::vector<std::wstring> &paths, bool detail,
         std::printf("Finer detail: none labelled yet (phases, roles, breaks and fills in the "
                     "labelling mode, Detailed on).\n");
     }
+    if (flags.scores) {
+        std::printf("\nBoundary scores (docs/PLAN_SECTIONS_BATCHES.md A2):\n");
+        for (size_t set = 0; set < (flags.split ? totals.size() : 1); ++set) {
+            print_boundary_scores(kSetNames[set], totals[set]);
+        }
+    }
+    if (!flags.json.empty()) {
+        nlohmann::json out;
+        out["parameters"] = overrides;
+        out["tracks"] = json_tracks;
+        out["all"] = totals_json(totals[0]);
+        out["tune"] = totals_json(totals[1]);
+        out["held_out"] = totals_json(totals[2]);
+        std::ofstream file(flags.json, std::ios::binary);
+        file << out.dump(2) << "\n";
+        if (!file) {
+            std::fprintf(stderr, "could not write %s\n", path_to_utf8(flags.json).c_str());
+            return 1;
+        }
+    }
     return 0;
+}
+
+// --param <id>=<value>: one override of a parameter declared by declare_section_params, checked
+// against its declared range. Adds it to `overrides`; false (with a message) when it is not valid.
+bool parse_param(const wchar_t *arg, ParamValues &overrides) {
+    const std::string text = path_to_utf8(std::filesystem::path(arg));
+    const size_t eq = text.find('=');
+    ParamRegistry registry;
+    (void)declare_section_params(registry);
+    (void)declare_beat_tracker_params(registry);
+    (void)declare_bass_tracker_params(registry);
+    const ParamSpec *spec = eq == std::string::npos ? nullptr : registry.find(text.substr(0, eq));
+    if (spec == nullptr) {
+        std::fprintf(stderr,
+                     "--param %s: expected <id>=<value> with a section.*, beat.* or bass.* id\n",
+                     text.c_str());
+        return false;
+    }
+    const std::string number = text.substr(eq + 1);
+    char *end = nullptr;
+    const double value = std::strtod(number.c_str(), &end);
+    if (number.empty() || end != number.c_str() + number.size() || !std::isfinite(value) ||
+        value < spec->min || value > spec->max) {
+        std::fprintf(stderr, "--param %s: the value must be a number from %g to %g\n", text.c_str(),
+                     spec->min, spec->max);
+        return false;
+    }
+    overrides[spec->id] = value;
+    return true;
+}
+
+// --labels-stats: the labelled sections alone (no analysis), over a set of tracks.
+constexpr const char *kLengthBins[] = {"1", "2",    "3",  "4",     "5-7",
+                                       "8", "9-15", "16", "17-31", "32+"};
+constexpr size_t kLengthBinCount = std::size(kLengthBins);
+size_t length_bin(long long bars) {
+    if (bars <= 4) {
+        return static_cast<size_t>(std::max(1LL, bars) - 1);
+    }
+    return bars <= 7 ? 4 : bars == 8 ? 5 : bars <= 15 ? 6 : bars == 16 ? 7 : bars <= 31 ? 8 : 9;
+}
+
+struct LabelStats {
+    int tracks = 0;
+    std::vector<double> per_minute;
+    std::map<std::string, std::array<int, kLengthBinCount>> lengths; // Per label.
+    // Bars since the previous boundary (bar 1 for the first): a multiple of 8, of 4 but not 8,
+    // one bar off a multiple of 4, other (two bars off).
+    std::array<int, 4> spacing{};
+    // Breakdown lengths by what follows once builds and pre-drops are passed: drop, groove, other.
+    std::map<std::string, std::array<int, kLengthBinCount>> breakdowns;
+    int phrase_grids = 0;
+    int phases = 0;
+    int roles = 0;
+    int events = 0;
+    // Labelled drops: length (kDropBins), the section before (label: its lengths by
+    // kLengthBins) and the one after (label: count).
+    std::array<int, 6> drop_lengths{};
+    std::map<std::string, std::array<int, kLengthBinCount>> drop_before;
+    std::map<std::string, int> drop_after;
+};
+
+constexpr const char *kDropBins[] = {"1", "2", "3-4", "5-8", "9-16", "17+"};
+size_t drop_bin(long long bars) {
+    return bars <= 1 ? 0 : bars == 2 ? 1 : bars <= 4 ? 2 : bars <= 8 ? 3 : bars <= 16 ? 4 : 5;
+}
+
+void add_label_stats(LabelStats &st, const Labels &l, double duration_s) {
+    const std::vector<SectionLabel> &sec = l.sections;
+    const double bar_s = bar_length_s(l.grid);
+    const auto bar_of = [&](double t) {
+        return bar_s > 0.0 ? std::llround((t - l.grid.first_downbeat_s) / bar_s) : 0LL;
+    };
+    ++st.tracks;
+    st.per_minute.push_back(static_cast<double>(sec.size()) / std::max(1e-9, duration_s / 60.0));
+    for (size_t i = 0; i < sec.size(); ++i) {
+        const double end_s = i + 1 < sec.size() ? sec[i + 1].start_s : duration_s;
+        const long long bars = bar_of(end_s) - bar_of(sec[i].start_s);
+        auto &bins = st.lengths[sec[i].label];
+        ++bins[length_bin(bars)];
+        if (i > 0) {
+            const long long since =
+                bar_of(sec[i].start_s) - (i == 1 ? 0LL : bar_of(sec[i - 1].start_s));
+            const long long mod4 = ((since % 4) + 4) % 4;
+            ++st.spacing[mod4 == 0 ? (((since % 8) + 8) % 8 == 0 ? 0 : 1) : mod4 == 2 ? 3 : 2];
+        }
+        if (sec[i].label == "drop") {
+            ++st.drop_lengths[drop_bin(bars)];
+            const std::string before = i > 0 ? sec[i - 1].label : "start";
+            const long long before_bars =
+                i > 0 ? bar_of(sec[i].start_s) - bar_of(sec[i - 1].start_s) : 0;
+            ++st.drop_before[before][length_bin(before_bars)];
+            ++st.drop_after[i + 1 < sec.size() ? sec[i + 1].label : "end"];
+        }
+        if (sec[i].label == "breakdown") {
+            size_t j = i + 1;
+            while (j < sec.size() && (sec[j].label == "build" || sec[j].label == "predrop")) {
+                ++j;
+            }
+            const std::string next =
+                j < sec.size() && (sec[j].label == "drop" || sec[j].label == "groove")
+                    ? sec[j].label
+                    : "other";
+            ++st.breakdowns[next][length_bin(bars)];
+        }
+    }
+    st.phrase_grids += l.phrases.set;
+    st.phases +=
+        std::any_of(sec.begin(), sec.end(), [](const SectionLabel &x) { return !x.phase.empty(); });
+    st.roles +=
+        std::any_of(sec.begin(), sec.end(), [](const SectionLabel &x) { return !x.role.empty(); });
+    st.events += !l.events.empty();
+}
+
+void print_label_stats(const char *set, const LabelStats &st) {
+    std::printf("\n%s: %d track%s; sections per minute median %.2f\n", set, st.tracks,
+                st.tracks == 1 ? "" : "s", median(st.per_minute));
+    if (st.tracks == 0) {
+        return;
+    }
+    std::printf("  section length in bars:%*s", 9, "");
+    for (const char *bin : kLengthBins) {
+        std::printf(" %5s", bin);
+    }
+    std::printf("\n");
+    const auto bins = [](const std::string &name, const std::array<int, kLengthBinCount> &b) {
+        std::printf("    %-30s", name.c_str());
+        for (const int n : b) {
+            std::printf(" %5d", n);
+        }
+        std::printf("\n");
+    };
+    for (const auto &[label, b] : st.lengths) {
+        bins(label, b);
+    }
+    const int boundaries = st.spacing[0] + st.spacing[1] + st.spacing[2] + st.spacing[3];
+    const auto share = [&](int n) { return 100.0 * n / std::max(1, boundaries); };
+    std::printf(
+        "  bars since the previous boundary, of %d boundaries: a multiple of 8 %.0f%%, of 4 "
+        "but not 8 %.0f%%, one bar off a multiple of 4 %.0f%%, other %.0f%%\n",
+        boundaries, share(st.spacing[0]), share(st.spacing[1]), share(st.spacing[2]),
+        share(st.spacing[3]));
+    std::printf("  breakdown length in bars, by what follows (builds and pre-drops passed):\n");
+    for (const auto &[next, b] : st.breakdowns) {
+        bins("then " + next, b);
+    }
+    std::printf("  tracks with a labelled phrase grid %d, phases %d, roles %d, events %d\n",
+                st.phrase_grids, st.phases, st.roles, st.events);
+    int drops = 0;
+    for (const int n : st.drop_lengths) {
+        drops += n;
+    }
+    std::printf("  drops, %d: length in bars", drops);
+    for (size_t b = 0; b < st.drop_lengths.size(); ++b) {
+        std::printf(" %s: %d", kDropBins[b], st.drop_lengths[b]);
+    }
+    std::printf("\n  the section before a drop, by its length in bars:\n");
+    for (const auto &[label, b] : st.drop_before) {
+        bins("after " + label, b);
+    }
+    std::printf("  the section after a drop:");
+    for (const auto &[label, n] : st.drop_after) {
+        std::printf(" %s %d;", label.c_str(), n);
+    }
+    std::printf("\n");
+}
+
+int labels_stats(const std::vector<std::wstring> &paths,
+                 const std::vector<std::filesystem::path> &excludes) {
+    std::array<LabelStats, 4> stats; // All, then per tempo band.
+    for (const TrackEntry &track : tracks_from(paths, excludes)) {
+        if (track.status != LabelStatus::done) {
+            continue;
+        }
+        const Result<Labels> labels = load_labels(labels_path_for(track.path));
+        if (!labels || labels.value().sections.empty()) {
+            continue;
+        }
+        const Labels &l = labels.value();
+        const Result<AudioBuffer> audio = decode_audio_file(track.path);
+        if (!audio) {
+            std::printf("%-50s  %s\n", track.name.substr(0, 50).c_str(),
+                        audio.error().message.c_str());
+            continue;
+        }
+        const double duration_s =
+            static_cast<double>(audio.value().frames()) / audio.value().sample_rate_hz;
+        const int band = tempo_band(l.grid.bpm);
+        add_label_stats(stats[0], l, duration_s);
+        add_label_stats(stats[static_cast<size_t>(band) + 1], l, duration_s);
+        std::printf("%-50s  %6.2f BPM  %3zu sections in %5.0f s: %.2f/min  %s%s%s%s  %s\n",
+                    track.name.substr(0, 50).c_str(), l.grid.bpm, l.sections.size(), duration_s,
+                    stats[0].per_minute.back(), l.phrases.set ? " phrase-grid" : "",
+                    std::any_of(l.sections.begin(), l.sections.end(),
+                                [](const SectionLabel &x) { return !x.phase.empty(); })
+                        ? " phases"
+                        : "",
+                    std::any_of(l.sections.begin(), l.sections.end(),
+                                [](const SectionLabel &x) { return !x.role.empty(); })
+                        ? " roles"
+                        : "",
+                    l.events.empty() ? "" : " events",
+                    held_out_track(path_to_utf8(track.path.filename())) ? "H" : "T");
+        std::fflush(stdout);
+    }
+    if (stats[0].tracks == 0) {
+        std::printf("No track marked done.\n");
+        return 1;
+    }
+    print_label_stats("All", stats[0]);
+    for (size_t band = 0; band < 3; ++band) {
+        print_label_stats(kTempoBands[band], stats[band + 1]);
+    }
+    return 0;
+}
+
+// --drops: the detector's view of every labelled drop, of the groove after it and of a groove
+// that follows a build without being labelled drop (the owner's drops,
+// docs/PLAN_SECTIONS_BATCHES.md section 11). Per section: its bars, the kick state and kicked beats
+// of the two bars before and of its first bar (the detection's Viterbi bars), the bar level (dB
+// from the track's median bar) and intensity over the 4 bars before, its own bars and the 4 bars
+// after, and the detected labels over its bars. Read-only: no rule changes.
+struct DropView {
+    std::string kind; // "drop", "groove after drop", "groove after build".
+    std::string track;
+    double start_s = 0.0;
+    long long bars = 0;
+    std::string before;
+    long long before_bars = 0;
+    std::string after;
+    std::string kicks;                  // Bars -2, -1, 0: K or -, with kicked beats.
+    std::array<double, 3> level_db{};   // Before, during, after.
+    std::array<double, 3> intensity{};  // Before, during, after.
+    std::map<std::string, int> covered; // Detected label per bar.
+};
+
+int drops_study(const std::vector<std::wstring> &paths,
+                const std::vector<std::filesystem::path> &excludes,
+                const SectionParams &section_params) {
+    std::vector<DropView> views;
+    for (const TrackEntry &track : tracks_from(paths, excludes)) {
+        if (track.status != LabelStatus::done) {
+            continue;
+        }
+        const Result<Labels> labels = load_labels(labels_path_for(track.path));
+        if (!labels || labels.value().sections.empty()) {
+            continue;
+        }
+        const Labels &l = labels.value();
+        TrackAnalysisOptions options;
+        options.source = analysis_stems_exist(stem_paths_for(track.path)) ? AnalysisSource::stems
+                                                                          : AnalysisSource::mix;
+        options.sections = section_params;
+        options.beats = g_tracker_options.beats;
+        options.bass = g_tracker_options.bass;
+        const Result<TrackAnalysis> analysis = analyse_track(track.path, options);
+        if (!analysis) {
+            std::printf("%-50s  %s\n", track.name.substr(0, 50).c_str(),
+                        analysis.error().message.c_str());
+            continue;
+        }
+        const TrackAnalysis &a = analysis.value();
+        const std::vector<SectionBar> &bars = a.section_bars;
+        if (bars.empty()) {
+            continue;
+        }
+        std::vector<double> levels;
+        for (const SectionBar &b : bars) {
+            levels.push_back(b.level_db);
+        }
+        const double median_level = median(levels);
+        // The detection's bar nearest a time.
+        const auto bar_at = [&](double t) {
+            size_t best = 0;
+            for (size_t m = 1; m < bars.size(); ++m) {
+                if (std::fabs(bars[m].start_s - t) < std::fabs(bars[best].start_s - t)) {
+                    best = m;
+                }
+            }
+            return static_cast<long long>(best);
+        };
+        const auto mean_over = [&](long long from, long long to, bool level) {
+            double sum = 0.0;
+            int n = 0;
+            for (long long m = std::max(0LL, from);
+                 m < std::min(to, static_cast<long long>(bars.size())); ++m) {
+                if (level) {
+                    sum += bars[static_cast<size_t>(m)].level_db - median_level;
+                } else if (static_cast<size_t>(m) < a.intensity.size()) {
+                    sum += a.intensity[static_cast<size_t>(m)];
+                } else {
+                    continue;
+                }
+                ++n;
+            }
+            return n > 0 ? sum / n : std::nan("");
+        };
+        const std::vector<SectionLabel> detected = sections_from_detection(a.sections, l.grid);
+        const std::vector<SectionLabel> &sec = l.sections;
+        const double bar_s = bar_length_s(l.grid);
+        for (size_t i = 1; i < sec.size(); ++i) {
+            std::string kind;
+            if (sec[i].label == "drop") {
+                kind = "drop";
+            } else if (sec[i].label == "groove" && sec[i - 1].label == "drop") {
+                kind = "groove after drop";
+            } else if (sec[i].label == "groove" &&
+                       (sec[i - 1].label == "build" || sec[i - 1].label == "predrop")) {
+                kind = "groove after build";
+            } else {
+                continue;
+            }
+            DropView v;
+            v.kind = kind;
+            v.track = track.name;
+            v.start_s = sec[i].start_s;
+            const double end_s = i + 1 < sec.size() ? sec[i + 1].start_s : a.duration_s;
+            v.bars = std::llround((end_s - sec[i].start_s) / bar_s);
+            v.before = sec[i - 1].label;
+            v.before_bars = std::llround((sec[i].start_s - sec[i - 1].start_s) / bar_s);
+            v.after = i + 1 < sec.size() ? sec[i + 1].label : "end";
+            const long long first = bar_at(sec[i].start_s);
+            const long long last = std::max(first + 1, bar_at(end_s));
+            for (long long m = first - 2; m <= first; ++m) {
+                if (m < 0) {
+                    v.kicks += "?? ";
+                    continue;
+                }
+                const SectionBar &b = bars[static_cast<size_t>(m)];
+                v.kicks += std::string(1, b.kick ? 'K' : '-') + std::to_string(b.kick_beats) + " ";
+            }
+            v.level_db = {mean_over(first - 4, first, true), mean_over(first, last, true),
+                          mean_over(last, last + 4, true)};
+            v.intensity = {mean_over(first - 4, first, false), mean_over(first, last, false),
+                           mean_over(last, last + 4, false)};
+            for (long long m = first; m < last && m < static_cast<long long>(bars.size()); ++m) {
+                const int d =
+                    section_at(detected, bars[static_cast<size_t>(m)].start_s + 0.5 * bar_s);
+                ++v.covered[d >= 0 ? detected[static_cast<size_t>(d)].label : "none"];
+            }
+            std::printf("%-18s  %-40s %7.1f s  %3lld bars  after %-9s %3lld bars  then %-9s  "
+                        "kicks %s level %+5.1f %+5.1f %+5.1f dB  intensity %.2f %.2f %.2f  "
+                        "detected",
+                        v.kind.c_str(), v.track.substr(0, 40).c_str(), v.start_s, v.bars,
+                        v.before.c_str(), v.before_bars, v.after.c_str(), v.kicks.c_str(),
+                        v.level_db[0], v.level_db[1], v.level_db[2], v.intensity[0], v.intensity[1],
+                        v.intensity[2]);
+            for (const auto &[label, n] : v.covered) {
+                std::printf(" %s %d", label.c_str(), n);
+            }
+            std::printf("\n");
+            views.push_back(std::move(v));
+        }
+        std::fflush(stdout);
+    }
+    // Per kind: counts and medians.
+    for (const char *kind : {"drop", "groove after drop", "groove after build"}) {
+        std::vector<double> bars_n, before_bars, lb, ld, la, ib, id, ia;
+        std::array<int, 6> lengths{};
+        std::map<std::string, int> before, after, covered_by;
+        int kick_off_before = 0, kick_on_first = 0, n = 0;
+        for (const DropView &v : views) {
+            if (v.kind != kind) {
+                continue;
+            }
+            ++n;
+            bars_n.push_back(static_cast<double>(v.bars));
+            ++lengths[drop_bin(v.bars)];
+            ++before[v.before];
+            before_bars.push_back(static_cast<double>(v.before_bars));
+            ++after[v.after];
+            kick_off_before += v.kicks.size() >= 6 && v.kicks[0] == '-' && v.kicks[3] == '-';
+            kick_on_first += v.kicks.size() >= 7 && v.kicks[6] == 'K';
+            const auto add = [](std::vector<double> &to, double x) {
+                if (std::isfinite(x)) {
+                    to.push_back(x);
+                }
+            };
+            add(lb, v.level_db[0]);
+            add(ld, v.level_db[1]);
+            add(la, v.level_db[2]);
+            add(ib, v.intensity[0]);
+            add(id, v.intensity[1]);
+            add(ia, v.intensity[2]);
+            std::string most;
+            int most_n = -1;
+            for (const auto &[label, c] : v.covered) {
+                if (c > most_n) {
+                    most = label;
+                    most_n = c;
+                }
+            }
+            ++covered_by[most];
+        }
+        std::printf("\n%s, %d: length in bars", kind, n);
+        for (size_t b = 0; b < lengths.size(); ++b) {
+            std::printf(" %s: %d", kDropBins[b], lengths[b]);
+        }
+        std::printf(" (median %.0f)\n  before:", median(bars_n));
+        for (const auto &[label, c] : before) {
+            std::printf(" %s %d;", label.c_str(), c);
+        }
+        std::printf(" (median %.0f bars)\n  after:", median(before_bars));
+        for (const auto &[label, c] : after) {
+            std::printf(" %s %d;", label.c_str(), c);
+        }
+        std::printf("\n  detected kick off in both bars before: %d; on in the first bar: %d\n",
+                    kick_off_before, kick_on_first);
+        std::printf("  level (dB from the track's median bar), median: before %+.1f, during "
+                    "%+.1f, after %+.1f; intensity: %.2f, %.2f, %.2f\n",
+                    median(lb), median(ld), median(la), median(ib), median(id), median(ia));
+        std::printf("  detected label over most of its bars:");
+        for (const auto &[label, c] : covered_by) {
+            std::printf(" %s %d;", label.c_str(), c);
+        }
+        std::printf("\n");
+    }
+    return views.empty() ? 1 : 0;
+}
+
+// --kick-coverage (Batch H1, read-only): how many grid beats carry a detected kick where the
+// music has one. Per track: the share of grid beats with a kick by the beat tracker
+// (beat_has_kick, what the sections read) and by the bass tracker (kick_times_s within 35 ms)
+// inside the bars the sections' kick state calls kick-on, and inside the labelled grooves and
+// drops when the track has labelled sections; and, at the beats without a beat-tracker kick
+// there, the click (peak click-band flux within 2 frames, over the track's 99th percentile), its
+// ratio to the low-mid flux, and the low band's rise in dB across it (as --kicks measures them). A
+// beat whose click is at least 0.4 of the 99th percentile and at least 0.2 of the low-mid flux
+// sounds like a kick the detector missed; one with a weak click is a real gap.
+struct KickView {
+    double click = 0.0; // Over the track's 99th percentile.
+    double ratio = 0.0; // Click over low-mid flux.
+    double rise_db = 0.0;
+};
+
+int kick_coverage(const std::vector<std::wstring> &paths,
+                  const std::vector<std::filesystem::path> &excludes,
+                  const TrackAnalysisOptions &base_options, bool labelled_only) {
+    std::vector<double> labelled_cov;
+    int tracks = 0;
+    std::printf(
+        "track | beats with a kick in kick-on bars: beat tracker, bass tracker | in labelled "
+        "grooves and drops: beat tracker, bass tracker | beats there without a kick: "
+        "count, kick-like click, median low rise dB (kick-like), median low rise dB (all "
+        "beats with a kick) | labelled drops: beat-tracker kick share\n");
+    for (const TrackEntry &track : tracks_from(paths, excludes)) {
+        Labels labels;
+        bool has_labels = false;
+        if (std::filesystem::exists(labels_path_for(track.path))) {
+            if (Result<Labels> l = load_labels(labels_path_for(track.path)); l) {
+                labels = l.value();
+                has_labels = !labels.sections.empty() && labels.sections_done;
+            }
+        }
+        if (labelled_only && !has_labels) {
+            continue;
+        }
+        TrackAnalysisOptions options = base_options;
+        options.source = analysis_stems_exist(stem_paths_for(track.path)) ? AnalysisSource::stems
+                                                                          : AnalysisSource::mix;
+        const Result<TrackAnalysis> analysis = analyse_track(track.path, options);
+        if (!analysis || analysis.value().beats.bpm <= 0.0) {
+            std::printf("%s | no tempo\n", track.name.c_str());
+            continue;
+        }
+        const TrackAnalysis &a = analysis.value();
+        const FrontEndResult &f = a.mix_features;
+        const double frame_s = static_cast<double>(f.hop_samples) / f.sample_rate_hz;
+        const double period_s = 60.0 / a.beats.bpm;
+        const std::vector<float> &click = f.bands[3].flux;
+        const std::vector<float> &lowmid = f.bands[2].flux;
+        const double click_p99 = std::max(1e-9, static_cast<double>(quantile(click, 0.99)));
+        std::vector<float> low(f.frames);
+        for (int i = 0; i < f.frames; ++i) {
+            low[i] = static_cast<float>(std::pow(10.0, f.bands[0].energy_db[i] / 10.0) +
+                                        std::pow(10.0, f.bands[1].energy_db[i] / 10.0));
+        }
+        low = box_mean(low, 2);
+        const auto view = [&](double t) {
+            KickView v;
+            const int centre = static_cast<int>(std::lround(t / frame_s));
+            int peak = -1;
+            for (int i = std::max(1, centre - 2); i <= std::min(f.frames - 2, centre + 2); ++i) {
+                peak = peak < 0 || click[i] > click[peak] ? i : peak;
+            }
+            if (peak < 4 || peak + 4 >= f.frames) {
+                return v;
+            }
+            float before = low[peak];
+            float after = low[peak];
+            for (int k = 1; k <= 4; ++k) {
+                before = std::min(before, low[peak - k]);
+                after = std::max(after, low[peak + k]);
+            }
+            v.click = click[peak] / click_p99;
+            v.ratio = click[peak] / std::max(lowmid[peak], 1e-6f);
+            v.rise_db = 10.0 * std::log10((after + 1e-12) / (before + 1e-12));
+            return v;
+        };
+        const auto bass_kick_near = [&](double t) {
+            const std::vector<double> &k = a.bass.kick_times_s;
+            const auto it = std::lower_bound(k.begin(), k.end(), t - 0.035);
+            return it != k.end() && *it <= t + 0.035;
+        };
+        const auto kick_on_bar = [&](double t) {
+            for (const SectionBar &b : a.section_bars) {
+                if (t >= b.start_s && t < b.start_s + 4.0 * period_s) {
+                    return b.kick;
+                }
+            }
+            return false;
+        };
+        const auto labelled_kick = [&](double t) {
+            const int i = section_at(labels.sections, t);
+            if (i < 0) {
+                return false;
+            }
+            std::string label = labels.sections[static_cast<size_t>(i)].label;
+            return label == "groove" || label == "drop";
+        };
+        const auto labelled_drop = [&](double t) {
+            const int i = section_at(labels.sections, t);
+            return i >= 0 && labels.sections[static_cast<size_t>(i)].label == "drop";
+        };
+        int on = 0, on_beat = 0, on_bass = 0, lab = 0, lab_beat = 0, lab_bass = 0;
+        int drop = 0, drop_beat = 0;
+        int gaps = 0, kick_like = 0;
+        std::vector<double> rise_missed, rise_kicked;
+        for (size_t k = 0; k < a.beats.beat_has_kick.size(); ++k) {
+            const double t = a.beats.first_kick_beat_s + static_cast<double>(k) * period_s;
+            const bool kicked = a.beats.beat_has_kick[k];
+            const bool bass = bass_kick_near(t);
+            const bool in_on = kick_on_bar(t);
+            const bool in_lab = has_labels && labelled_kick(t);
+            on += in_on;
+            on_beat += in_on && kicked;
+            on_bass += in_on && bass;
+            lab += in_lab;
+            lab_beat += in_lab && kicked;
+            lab_bass += in_lab && bass;
+            const bool in_drop = has_labels && labelled_drop(t);
+            drop += in_drop;
+            drop_beat += in_drop && kicked;
+            const KickView v = view(t);
+            if (kicked) {
+                rise_kicked.push_back(v.rise_db);
+            } else if (has_labels ? in_lab : in_on) {
+                ++gaps;
+                if (v.click >= 0.4 && v.ratio >= 0.2) {
+                    ++kick_like;
+                    rise_missed.push_back(v.rise_db);
+                }
+            }
+        }
+        ++tracks;
+        const auto pct = [](int n, int d) { return d > 0 ? 100.0 * n / d : 0.0; };
+        std::printf(
+            "%s | %.0f%%, %.0f%% of %d | %s | %d, %d (%.0f%%), %.2f, %.2f | drops %.0f%% of %d\n",
+            track.name.c_str(), pct(on_beat, on), pct(on_bass, on), on,
+            has_labels
+                ? (std::to_string(static_cast<int>(std::lround(pct(lab_beat, lab)))) + "%, " +
+                   std::to_string(static_cast<int>(std::lround(pct(lab_bass, lab)))) + "% of " +
+                   std::to_string(lab))
+                      .c_str()
+                : "-",
+            gaps, kick_like, pct(kick_like, gaps), median(rise_missed), median(rise_kicked),
+            pct(drop_beat, drop), drop);
+        std::fflush(stdout);
+        if (has_labels) {
+            labelled_cov.push_back(pct(lab_beat, lab));
+        }
+    }
+    std::printf("\n%d tracks; labelled grooves and drops, beat-tracker kick share median %.0f%%\n",
+                tracks, median(labelled_cov));
+    return tracks > 0 ? 0 : 1;
 }
 
 int wmain(int argc, wchar_t **argv) {
@@ -634,11 +1512,22 @@ int wmain(int argc, wchar_t **argv) {
     bool bar_table = false;
     bool report = false;
     bool evaluate = false;
-    bool detail = false;
+    bool label_statistics = false;
+    bool drops = false;
+    bool coverage = false;
+    bool coverage_labelled_only = false;
+    EvalFlags eval_flags;
+    std::vector<std::filesystem::path> excludes;
     TrackAnalysisOptions options;
+    ParamValues overrides;
+    std::optional<double> texture_step;
     std::vector<std::wstring> paths;
     for (int i = 1; i < argc; ++i) {
-        if (std::wcscmp(argv[i], L"--kicks") == 0) {
+        if (std::wcscmp(argv[i], L"--param") == 0 && i + 1 < argc) {
+            if (!parse_param(argv[++i], overrides)) {
+                return 2;
+            }
+        } else if (std::wcscmp(argv[i], L"--kicks") == 0) {
             kick_features = true;
         } else if (std::wcscmp(argv[i], L"--tempo") == 0) {
             local_tempo = true;
@@ -646,10 +1535,33 @@ int wmain(int argc, wchar_t **argv) {
             report = true;
         } else if (std::wcscmp(argv[i], L"--sections-eval") == 0) {
             evaluate = true;
+        } else if (std::wcscmp(argv[i], L"--labels-stats") == 0) {
+            label_statistics = true;
+        } else if (std::wcscmp(argv[i], L"--drops") == 0) {
+            drops = true;
+        } else if (std::wcscmp(argv[i], L"--kick-coverage") == 0) {
+            coverage = true;
+        } else if (std::wcscmp(argv[i], L"--labelled-only") == 0) {
+            coverage_labelled_only = true;
         } else if (std::wcscmp(argv[i], L"--texture-step") == 0 && i + 1 < argc) {
-            options.sections.texture_step = std::wcstod(argv[++i], nullptr);
+            texture_step = std::wcstod(argv[++i], nullptr);
         } else if (std::wcscmp(argv[i], L"--detail") == 0) {
-            detail = true;
+            eval_flags.detail = true;
+        } else if (std::wcscmp(argv[i], L"--split") == 0) {
+            eval_flags.split = true;
+        } else if (std::wcscmp(argv[i], L"--exclude") == 0 && i + 1 < argc) {
+            excludes.emplace_back(argv[++i]);
+        } else if (std::wcscmp(argv[i], L"--only") == 0 && i + 1 < argc) {
+            const std::wstring set = argv[++i];
+            if (set != L"tune" && set != L"held_out") {
+                std::fprintf(stderr, "--only takes tune or held_out\n");
+                return 2;
+            }
+            eval_flags.only = set == L"tune" ? 0 : 1;
+        } else if (std::wcscmp(argv[i], L"--scores") == 0) {
+            eval_flags.scores = true;
+        } else if (std::wcscmp(argv[i], L"--json") == 0 && i + 1 < argc) {
+            eval_flags.json = argv[++i];
         } else if (std::wcscmp(argv[i], L"--bars") == 0) {
             bar_table = true;
         } else if (std::wcscmp(argv[i], L"--stems") == 0) {
@@ -659,16 +1571,45 @@ int wmain(int argc, wchar_t **argv) {
         }
     }
     if (paths.empty()) {
-        std::fprintf(stderr,
-                     "usage: psyight_analyse [--kicks] [--tempo] [--bars] [--stems] <audio> [more "
-                     "audio...]\n");
+        std::fprintf(
+            stderr,
+            "usage: psyight_analyse [--kicks] [--tempo] [--bars] [--stems] [--param <id>=<value>] "
+            "<audio> [more "
+            "audio...]\n");
         return 2;
     }
+    if (texture_step && overrides.contains("section.texture_step")) {
+        std::fprintf(stderr, "give --texture-step or --param section.texture_step, not both\n");
+        return 2;
+    }
+    options.sections = section_params_from(overrides); // The defaults without --param.
+    options.beats = beat_tracker_params_from(overrides);
+    options.bass = bass_tracker_params_from(overrides);
+    g_tracker_options = options;
+    if (texture_step) {
+        options.sections.texture_step = *texture_step;
+    }
+    if (!overrides.empty()) {
+        std::printf("Parameters:");
+        for (const auto &[id, value] : overrides) {
+            std::printf(" %s=%g", id.c_str(), value);
+        }
+        std::printf("\n");
+    }
     if (report) {
-        return sections_report(paths);
+        return sections_report(paths, options.sections);
+    }
+    if (label_statistics) {
+        return labels_stats(paths, excludes);
+    }
+    if (drops) {
+        return drops_study(paths, excludes, options.sections);
+    }
+    if (coverage) {
+        return kick_coverage(paths, excludes, options, coverage_labelled_only);
     }
     if (evaluate) {
-        return sections_eval(paths, detail, options.sections);
+        return sections_eval(paths, eval_flags, options.sections, overrides, excludes);
     }
     int status = 0;
     for (const std::wstring &path : paths) {

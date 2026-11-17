@@ -18,6 +18,8 @@ One batch is one reviewable unit: it ends with the build clean, `ctest --preset 
 | D. Detail reaches the engine | No (labelled events only, new options off) | Nothing; independent of B and C |
 | E. Live mode | No (new options off until the owner switches them) | A (item A5) |
 | F. Scene candidates | No (nothing enters a pack before the owner picks) | D and E for the inputs they add |
+| G. Drops as the owner labels them | No (new parameters off) | The drop study (PROGRESS, 2026-11-12) |
+| H. Kicks under a rolling bass | No (new parameters off) | H1's measurement (PROGRESS, 2026-11-13) |
 
 ## 1. Ground rules
 
@@ -45,7 +47,7 @@ A new rule ships with its parameter at the value that reproduces today's output.
 2. the same metric does not fall by more than 0.01 on the held-out set;
 3. bars labelled alike do not fall by more than one point on either set;
 4. no track loses more than 0.10 of boundary F within a bar, unless PROGRESS explains that track;
-5. on the corpus (`--sections-report` over the folders named in the plan's results), the median count of short sections stays 0;
+5. on the corpus (`--sections-report` over the folders named in the plan's results), the median count of short sections does not rise above its Batch A baseline (1; it was written as "stays 0", which the baseline already broke);
 6. the synthetic golden (`golden metrics`) passes without loosening.
 
 If the gate fails, keep the code and tests with the default off, write the table into PROGRESS and stop. A failed gate is a result, not a reason to try further rules.
@@ -66,7 +68,7 @@ Files: `app/src/analyse_main.cpp`, `app/src/io/section_marks.*` (scores), `app/s
 - **Right bar:** precision, recall and F counting a hit only when the detected boundary is in the same bar as the labelled one (bar index on the labelled grid, `bar_index_at`). This is the primary metric for Batch B.
 - **Seconds:** hit rates at ±0.5 s and ±3 s, matched one to one as the within-a-bar score is (reuse its matching; do not write a second matcher).
 - **Signed offsets:** for each labelled boundary, the nearest detected boundary within ±4 bars: a histogram of (detected minus labelled) in whole bars from -4 to +4, and a count of "none".
-- **By kind:** a labelled boundary is a **kick change** when the Viterbi kick state of the bar before and the bar after differ (`TrackAnalysis::section_bars`, as `print_boundary_detail`'s `kick_at`), else **kick-continuous**. Recall within a bar, and the offset histogram, for each kind. Recall for kick-continuous boundaries is the primary metric for Batch C.
+- **By kind:** a labelled boundary is a **kick change** when the Viterbi kick state of the bar before and the bar after differ (`TrackAnalysis::section_bars`, as `print_boundary_detail`'s `kick_at`), else **kick-continuous**. Recall within a bar, and the offset histogram, for each kind. Recall for kick-continuous boundaries is the primary metric for Batch C. Note (measured in Batch A): the kind comes from the detector's own kick state, so a kick change is always a detected boundary and its recall is 1 by construction; a labelled kick change that the detector misplaces by a bar or more, or where it hears the kick run on, counts as kick-continuous.
 - **By transition:** recall within a bar per labelled transition (groove to groove, groove to breakdown, build to drop and so on), transitions with fewer than 5 cases pooled as "other".
 - **Confusion:** bars by labelled kind against detected kind (6 by 6), over all tracks. Report beside it the share of labelled drop bars detected as groove and the reverse (assumption A9).
 - **Count ratio:** detected boundaries over labelled boundaries per track, and the median.
@@ -207,7 +209,7 @@ Files: `app/src/engine/automation.*`, `inputs.*`, `modulation.*`; `app/src/analy
 - A build or a drop declared during the wait takes over at once.
 - Choose the value to propose from A5's breakdown lengths (the share under 4 and under 8 bars); do not change the default.
 
-**E2. Resumed groove.** `AutomationParams::live_resume` (bool, default false).
+**E2. Resumed groove.** (E6, added 2026-11-13 by the coordinator's decision for the owner: LiveState may also record the look each section shows, `LiveState::look`, `previous_look`, `earlier_look`: the section whose look it is, its occurrence, its energy at its end, its section count and the phrases that look ran before, so a groove resumes the look actually shown, through a chain of short breaks and after a held breakdown. Read only with `live_resume` on; with it off the output is byte-identical.) `AutomationParams::live_resume` (bool, default false).
 - When a groove starts after a breakdown that lasted under one phrase, with no build or drop between, and the section before that breakdown was a groove or drop: the groove takes that earlier section's look (scene, rotation step and variation), and its rotation continues from the phrases that section had run.
 - `LiveState` keeps only the section before the current one. Add, in `LiveBeat::set_section`, the same record for the one before that (label, occurrence, energy, length, as the existing `previous_*` fields) under new names. No existing field's value may change: the tests in `live_test.cpp` pass untouched, and a new test asserts the present fields against their values before the batch on the synthetic kick sequences already there.
 
@@ -241,6 +243,36 @@ Acceptance criteria targeted: Hexagon 4 has one breakdown scene (Nebula) and one
 
 **Stop for the owner with:** the sheets' paths, the table, and one line per candidate on what it is meant to show.
 
+## 7a. Batch G: drops as the owner labels them (file mode)
+
+Added 2026-11-13 (coordinator's decision for the owner). Acceptance criteria targeted: drop bars detected as drop (Batch A: 412 of 730 labelled drop bars detected as groove), without turning the grooves that follow a build into drops.
+
+**Definition (the working one, from the owner's words and labels):** a drop is the first stretch of full-kick music after a build, a pre-drop or a breakdown; it lasts one phrase by default (`section.drop_bars`, 8) and ends earlier at the next detected boundary; the rest is groove. Measured on the labels: median 8 bars, mostly 4, 8 or 16; 47 of 78 after a build or pre-drop, 11 after a breakdown, 14 after a groove (not covered by this rule).
+
+**G1. The rule.** New parameters, Tune tier, off by default so today's output is bit-identical:
+- `section.drop_rule` (0 today's: the first `drop_bars` bars after a kickless run of at least `drop_min_breakdown_bars`; 1: after any breakdown with a build, and after a breakdown alone when `section.drop_after_breakdown` is on);
+- `section.drop_after_breakdown` (0 or 1, default 1; read only by rule 1);
+- `section.drop_bars` keeps its meaning (the drop's length, at most); with rule 1 a texture, novelty or energy boundary inside the drop ends it there and the rest is groove.
+
+**G2. The kick inside drops.** The drop study found the detector hears no kick in the last two bars of 22 of 67 labelled drops. Measure the cause and report it; fix it only if the fix is small, behind a parameter and off by default.
+
+**G3. Tests** (synthetic): a build then the kick: a drop of `drop_bars` bars under rule 1, shorter where a texture boundary falls inside it; a short breakdown then the kick: a drop with `drop_after_breakdown` on, a groove with it off; rule 0 reproduces today's sections.
+
+**G4. Score and decide.** On the tune split with `--exclude`: drop and groove bars by detected label, bars alike, boundary F, for `drop_bars` 4, 8 and 16 (and `drop_after_breakdown` 0 and 1); then one held-out run of the chosen setting, and how many of the 19 labelled grooves after a build become drop. No default changes: the owner adopts after the studio day.
+
+## 7b. Batch H: kicks missed under a rolling bass
+
+Added 2026-11-13 (coordinator's decision for the owner): the kick detector may be edited for this batch only, behind parameters off by default, default output bit-identical, goldens and existing assertions untouched.
+
+**H1 (measured, PROGRESS):** 7 of 32 labelled tracks and 19 of 140 corpus tracks miss many kicks that have a kick-like click; the misses cluster in drops on the worst ones (Source, Arjuna, Alien Army).
+
+**H2. A click-contrast kick.** Key decisions:
+- *Contrast, not click strength alone.* The coordinator's starting proposal (accept a strong grid-consistent click although the low-band rise is small) also accepts a clicky bass attack on the beat; a bass that attacks on every 16th clicks at the beat and at the 16ths beside it alike, a kick only at the beat. So a beat (or a kick candidate) counts when its click is at least `kick_click_contrast` times the click at the 16ths a quarter beat either side, the click is kick-like (the existing click to low-mid ratio checks), it reaches the existing click floor, and the low band sounds (at least its median over the track). Offbeat hats sit half a beat away and are never judged as beats; a quarter beat away they are the comparison, not a candidate.
+- *Two parameters, one per detector*, both 0 (off): `beat.kick_click_contrast` (the beat tracker's kick per beat, which the sections read) and `bass.kick_click_contrast` (the bass tracker's kick times, which mask the bass notes). H1 shows the two fail on different tracks (Arjuna: beat tracker 21%, bass tracker 99%; El Bonito: 93% and 6%), so one switch cannot serve both.
+- Not addressed: Arjuna's kind of miss (the low rise is there, 5.4 dB, but the presence threshold is relative to the track's strongest beats at 21 dB); a change to that threshold is a different rule, left for the owner.
+- *Tests:* on the synthetic case, the contrast never lowers recall, adds no kick off the beat and none in bars without a kick, and is today's detector when off.
+- *Score* with the parameters on: kick precision and recall on the synthetic set and the bass labels' regions, the golden metrics, the bass tracker on the labelled bass regions, then the section scores (tune and held out), the drop-bar confusion and Batch G's rule 1 again. No default changes.
+
 ## 8. Verification, per batch
 
 | Check | How |
@@ -263,6 +295,8 @@ One concern per commit, each building and passing the tests.
 - **D:** 1 Events on the timeline and in recordings. 2 Inputs and modulation sources. 3 `fill_source` and `break_fill`. 4 The stutter mode. 5 `scene_by`. 6 The `break` tag. 7 Docs.
 - **E:** 1 `LiveState` additions. 2 Commit delay. 3 Resume. 4 Tension. 5 The live check's figures. 6 Docs.
 - **F:** 1 Candidates and sheets (prototype block). 2 After the picks: the pack, tests, docs.
+- **G:** 1 Spec. 2 The rule, its parameters and tests. 3 PROGRESS with the scores and the kick finding.
+- **H:** 1 The measuring tool and the synthetic case. 2 PROGRESS with H1. 3 Spec. 4 The contrast rule, its parameters and tests. 5 PROGRESS with the scores.
 
 ## 10. Stop and ask the owner when
 
@@ -273,6 +307,15 @@ One concern per commit, each building and passing the tests.
 - anything would be sent to a node or played aloud.
 
 ## 11. Open points, marked for the owner
+
+Owner decisions after Batch A (2026-11-11):
+- Batch B (snapping) is parked: not built.
+- Batch C is approved, to run after E and D.
+- Drops: in the owner's words, a drop comes mainly after a build-up, sometimes after a breakdown, and lasts one bar, two bars, one phrase or two phrases depending on the track (phrases usually 8 bars, sometimes 16). The drop rule (SPEC 18 A9) stays as it is until its own batch, after C; a read-only study of the labelled drops comes first.
+- Duplicate labels: only the more detailed copy of each track is scored (`--exclude`); no label file is edited or deleted.
+- The targets proposed from Batch A's baseline (PROGRESS) are working targets, revisited after C and the drop batch.
+- Batches E and D are authorised, E first.
+
 
 - The targets in the plan's "Done when (revised)" are proposals until Batch A's baseline is in.
 - The split by file-name hash may fall unevenly across subgenres with 23 tracks; A6 reports each set's tempo bands so this is visible.

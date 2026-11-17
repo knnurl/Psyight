@@ -5,6 +5,7 @@
 // not compared. Rewrite only for an intended change:
 //   set PSYIGHT_UPDATE_GOLDEN=1 && psyight_tests -tc="golden*"
 
+#include "analysis/live_analysis.h"
 #include "analysis/track_analysis.h"
 #include "engine/effect_spec.h"
 #include "engine/inputs.h"
@@ -191,7 +192,8 @@ TEST_CASE("inputs: consecutive builds are one run for build progress; the new so
     CHECK(source_value(ModSource::bass_confidence, in, 1) == doctest::Approx(0.37));
     CHECK(mod_source_from_id("build_progress") == ModSource::build_progress);
     CHECK(mod_source_from_id("bass_confidence") == ModSource::bass_confidence);
-    CHECK(kModSources.back() == ModSource::build_progress);
+    // Appended sources keep every older one in place (Tension came after Build progress).
+    CHECK(kModSources[29] == ModSource::build_progress);
 
     // Stutter: the pre-drop gap of the joined builds darkens only the run's last beat, where
     // the plain pre-drop gap darkens each build's.
@@ -210,4 +212,181 @@ TEST_CASE("inputs: consecutive builds are one run for build progress; the new so
     CHECK(gate(joined, 19.0) > 0.9f); // Inside the run.
     CHECK(gate(joined, 25.5) < 0.1f); // The run's last beat.
     CHECK(gate(plain, 25.5) < 0.1f);
+}
+
+TEST_CASE("inputs: tension climbs through a build in both modes and is 0 outside") {
+    // File mode: a build from 12.8 to 19.2 s whose riser rises to 0.9 by 15 s and holds.
+    TrackAnalysis a;
+    a.sample_rate_hz = kSampleRateHz;
+    a.duration_s = 30.0;
+    a.grid = {150.0, 0, kSampleRateHz};
+    a.sections = {
+        {0.0, 12.8, "groove", 1.0}, {12.8, 19.2, "build", 1.0}, {19.2, 30.0, "drop", 1.0}};
+    a.mix_features.sample_rate_hz = kSampleRateHz;
+    a.mix_features.hop_samples = 480; // Frames of 10 ms.
+    const size_t frames = 3000;
+    a.residual.energy_db.assign(frames, -30.0f);
+    a.residual.centroid_hz.assign(frames, 2000.0f);
+    a.residual.flatness.assign(frames, 0.1f);
+    a.riser.assign(frames, 0.0f);
+    for (size_t f = 1280; f < 1920; ++f) {
+        a.riser[f] = static_cast<float>(std::min(0.9, 0.9 * (f - 1280) / 220.0));
+    }
+    CHECK(inputs_at(a, a.grid, 14.0).tension == doctest::Approx(0.9 * 120 / 220.0).epsilon(0.01));
+    CHECK(inputs_at(a, a.grid, 19.0).tension == doctest::Approx(6.2 / 6.4)); // Progress leads.
+    CHECK(inputs_at(a, a.grid, 10.0).tension == 0.0);
+    CHECK(inputs_at(a, a.grid, 20.0).tension == 0.0);
+    double last = 0.0;
+    for (double t = 12.8; t < 19.2; t += 0.05) {
+        const double v = inputs_at(a, a.grid, t).tension;
+        CHECK(v >= last);
+        last = v;
+    }
+    CHECK(source_value(ModSource::tension, inputs_at(a, a.grid, 19.0), 1) ==
+          doctest::Approx(6.2 / 6.4));
+    CHECK(mod_source_from_id("tension") == ModSource::tension);
+    CHECK(kModSources[30] == ModSource::tension);
+
+    // Live mode: a build from 10 s, phrases of 12.8 s; the riser jumps to 0.6 at 11 s and to 1
+    // at 30 s.
+    LiveState s;
+    s.tempo_known = true;
+    s.locked = true;
+    s.period_s = 0.4;
+    s.phrase_bars = 8;
+    s.section = LiveSection::build;
+    s.section_start_s = 10.0;
+    s.section_count = 2;
+    last = 0.0;
+    for (double t = 10.0; t < 60.0; t += 0.1) {
+        s.riser = t < 11.0 ? 0.0 : t < 30.0 ? 0.6 : 1.0;
+        const double v = inputs_at(s, t).tension;
+        CHECK(v >= last - 1e-12);
+        last = v;
+    }
+    s.riser = 0.0;
+    CHECK(inputs_at(s, 10.0 + 12.8).tension == doctest::Approx(0.5)); // One phrase: half way.
+    CHECK(inputs_at(s, 10.0 + 25.6).tension == doctest::Approx(0.75));
+    s.riser = 0.6; // max(ramp, 0.6 * (0.5 + 0.5 * 0.5)) one phrase in.
+    CHECK(inputs_at(s, 10.0 + 12.8).tension == doctest::Approx(0.5));
+    CHECK(inputs_at(s, 10.0 + 1.0).tension ==
+          doctest::Approx(0.6 * (0.5 + 0.5 * (1.0 - std::exp2(-1.0 / 12.8)))));
+    s.section = LiveSection::groove;
+    CHECK(inputs_at(s, 20.0).tension == 0.0);
+}
+
+TEST_CASE("inputs: the events the engine reads come from the labels, or detected only when asked") {
+    TrackAnalysis a;
+    a.events = {{"fill", 30.0, 1.6}};
+    CHECK(engine_events(a, nullptr, false).empty());
+    CHECK(engine_events(a, nullptr, true) == a.events);
+    const SectionTimeline t =
+        section_timeline(a, {150.0, 0, kSampleRateHz}, {{0.0, 60.0, "groove", 1.0}},
+                         {{"fill", 20.0, 1.6}, {"break", 10.0, 3.2}});
+    REQUIRE(t.events.size() == 2);
+    CHECK(t.events[0].kind == "break");            // In time order.
+    CHECK(engine_events(a, &t, true) == t.events); // Labelled, never the detected ones.
+}
+
+TEST_CASE("inputs: breaks, fills, the pre-drop and the drop ahead, before, inside and after") {
+    TrackAnalysis a;
+    a.sample_rate_hz = kSampleRateHz;
+    a.duration_s = 80.0;
+    a.grid = {150.0, 0, kSampleRateHz};
+    DetectedSection groove{0.0, 32.0, "groove", 1.0};
+    groove.phase = 1;
+    DetectedSection breakdown{32.0, 44.8, "breakdown", 1.0};
+    DetectedSection build{44.8, 51.2, "build", 1.0};
+    build.predrop_s = 48.0;
+    const DetectedSection drop{51.2, 80.0, "drop", 1.0};
+    const SectionTimeline t = section_timeline(a, a.grid, {groove, breakdown, build, drop},
+                                               {{"break", 12.8, 3.2}, {"fill", 28.8, 1.6}});
+    const auto at = [&](double s) { return inputs_at(a, a.grid, s, &t); };
+    // Before the break.
+    EngineInputs in = at(10.0);
+    CHECK_FALSE(in.in_break);
+    CHECK(in.since_break_s == kNever);
+    CHECK(in.section_phase == 1);
+    CHECK(in.until_drop_s == kNever);
+    // Inside it.
+    in = at(14.4);
+    CHECK(in.in_break);
+    CHECK(in.since_break_s == doctest::Approx(1.6));
+    CHECK(in.break_length_s == doctest::Approx(3.2));
+    CHECK(in.break_progress == doctest::Approx(0.5));
+    CHECK(source_value(ModSource::break_event, in, 1) == 1.0);
+    // After it.
+    in = at(20.0);
+    CHECK_FALSE(in.in_break);
+    CHECK(in.since_break_s == doctest::Approx(7.2));
+    CHECK(in.break_length_s == 0.0);
+    CHECK(in.break_progress == 0.0);
+    CHECK(source_value(ModSource::break_event, in, 1) == 0.0);
+    // The fill.
+    CHECK_FALSE(at(28.0).in_fill);
+    in = at(29.6);
+    CHECK(in.in_fill);
+    CHECK(in.fill_progress == doctest::Approx(0.5));
+    CHECK_FALSE(at(30.5).in_fill);
+    // The breakdown and the build lead to the drop; the pre-drop is the build's last 3.2 s.
+    in = at(40.0);
+    CHECK(in.until_drop_s == doctest::Approx(11.2));
+    CHECK(in.section_phase == -1);
+    CHECK_FALSE(in.in_predrop);
+    in = at(46.0);
+    CHECK(in.until_drop_s == doctest::Approx(5.2));
+    CHECK_FALSE(in.in_predrop);
+    CHECK(in.predrop_length_s == doctest::Approx(3.2));
+    in = at(49.6);
+    CHECK(in.in_predrop);
+    CHECK(in.predrop_progress == doctest::Approx(0.5));
+    CHECK(source_value(ModSource::predrop, in, 1) == doctest::Approx(0.5));
+    // The drop: none of it.
+    in = at(60.0);
+    CHECK_FALSE(in.in_predrop);
+    CHECK(in.predrop_length_s == 0.0);
+    CHECK(in.until_drop_s == kNever);
+    CHECK(source_value(ModSource::predrop, in, 1) == 0.0);
+    // Without the timeline the detected events count only when asked.
+    a.events = {{"break", 12.8, 3.2}};
+    CHECK_FALSE(inputs_at(a, a.grid, 14.4).in_break);
+    CHECK(inputs_at(a, a.grid, 14.4, nullptr, true).in_break);
+    CHECK(mod_source_from_id("break") == ModSource::break_event);
+    CHECK(mod_source_from_id("predrop") == ModSource::predrop);
+    CHECK(kModSources.back() == ModSource::predrop);
+}
+
+TEST_CASE("stutter gate: the detected pre-drop gap, and joined builds without one") {
+    TrackAnalysis a;
+    a.sample_rate_hz = kSampleRateHz;
+    a.duration_s = 60.0;
+    a.grid = {150.0, 0, kSampleRateHz};
+    DetectedSection build{12.8, 25.6, "build", 1.0};
+    build.predrop_s = 22.4; // The last two bars.
+    const SectionTimeline with = section_timeline(a, a.grid,
+                                                  {{0.0, 12.8, "groove", 1.0},
+                                                   build,
+                                                   {25.6, 38.4, "drop", 1.0},
+                                                   {38.4, 44.8, "build", 1.0},
+                                                   {44.8, 60.0, "drop", 1.0}});
+    StutterParams detected;
+    detected.mode = 5;
+    StutterParams joined;
+    joined.mode = 4;
+    const Rig rig = default_rig();
+    const Palette palette{"p", {{1, 1, 1}}};
+    const auto gate = [&](const StutterParams &p, double t_s) {
+        Frame out(rig.pixels.size());
+        make_effect({p})->render({rig, inputs_at(a, a.grid, t_s, &with), palette, 1}, out);
+        return out[0].r;
+    };
+    CHECK(gate(detected, 22.0) > 0.9f); // Before the pre-drop.
+    CHECK(gate(detected, 23.0) < 0.1f); // Dark through it...
+    CHECK(gate(detected, 25.5) < 0.1f);
+    CHECK(gate(joined, 23.0) > 0.9f); // ...where the joined gap is dark only at the last beat.
+    CHECK(gate(detected, 30.0) > 0.9f);
+    // The second build has no pre-drop: as joined builds.
+    CHECK(gate(detected, 42.0) > 0.9f);
+    CHECK(gate(detected, 44.7) < 0.1f);
+    CHECK(gate(detected, 44.7) == gate(joined, 44.7));
 }

@@ -183,6 +183,12 @@ struct WaveParams {
     double width = 0.3;  // Square duty, bump width.
     double level = 0.8;
     double colour_spread = 0.5; // Palette span across the mapping.
+    // Cycles added per turn round the rig's centre, each strip by the turn of its mean position
+    // (0 at the top, clockwise), so strips round the piece pulse one after another (0: off).
+    double turn_offset = 0.0;
+    // With the radial mapping: from the rig's centre (0), or from each strip's own centre (1:
+    // engine/space.h strip_radial), so a pulse runs from each dome's middle to its edge.
+    int radial_from = 0;
 };
 
 struct StrobeParams {
@@ -195,7 +201,8 @@ struct StrobeParams {
 };
 
 struct StutterParams {
-    int mode = 0;      // Grid, bass gate, kick duck, pre-drop gap, pre-drop gap (joined builds).
+    int mode = 0;      // Grid, bass gate, kick duck, pre-drop gap, pre-drop gap (joined builds),
+                       // pre-drop gap (detected: the section's pre-drop, else as joined builds).
     int division = 0;  // 16th, 8th, beat (grid mode).
     double duty = 0.5; // Grid: share open; kick duck: share of a beat to reopen.
     double depth = 1.0;
@@ -412,6 +419,27 @@ struct RingAutomatonParams {
     double level = 0.8;
 };
 
+// Arm notes (bass): the bassline drawn on the arms (strips tagged "arms", else every strip that is
+// not a closed ring) as an instrument. Arms are taken in turn round the centre from the top,
+// clockwise; a note picks its arm by pitch and lights it from the end nearer the centre outwards
+// (by distance from the centre, so the wiring direction does not matter) as far as it is held,
+// then fades with its decay. A slide cross-fades from the previous note's arm. "Each note in
+// turn" moves on `step` arms a note whatever its pitch (a bassline on one pitch does not hold one
+// arm); "Palette by pitch" keeps pitch in the colour instead.
+struct ArmNotesParams {
+    int arm_mode = 0;         // Pitch class, scale step, all arms, each note in turn.
+    int step = 5;             // Each note in turn: arms moved on a note.
+    int arms_per_note = 1;    // Arms a note lights, spread evenly round (not with all arms).
+    int top_pitch = 0;        // Pitch class on the first arm (0 = C).
+    double per_16th = 1.0;    // Share of the arm per 16th held: 1 reaches the gate ratio.
+    double release = 1.0;     // Fade after the note: times its decay time constant.
+    double slide_16ths = 1.0; // A slide's cross-fade, in 16ths.
+    int trail = 0;            // Earlier notes (EngineInputs::notes) kept, dimmer by age.
+    int colours = 0;          // Pitch hue, palette by arm, palette by pitch.
+    double confidence = 0.5;  // Doubtful notes dimmer: level times 1 - this * (1 - confidence).
+    double level = 1.0;
+};
+
 // An effect as data: its type (the variant's alternative) and parameters (engine/effect_spec.h
 // makes the effect and describes the parameters).
 enum class EffectType {
@@ -441,7 +469,8 @@ enum class EffectType {
     corner_sparks,
     polar_noise,
     phrase_fill,
-    ring_automaton
+    ring_automaton,
+    arm_notes
 };
 using EffectParams =
     std::variant<PlasmaParams, ShockwaveParams, ConveyorParams, SparkleParams, ShimmerParams,
@@ -449,7 +478,7 @@ using EffectParams =
                  NoiseParams, FireParams, BurstsParams, SpiralParams, BassBarsParams,
                  HexPulseParams, CubeParams, SectorsParams, InterferenceParams, PitchClockParams,
                  NoteArcsParams, SpokeKickParams, CornerSparksParams, PolarNoiseParams,
-                 PhraseFillParams, RingAutomatonParams>;
+                 PhraseFillParams, RingAutomatonParams, ArmNotesParams>;
 struct EffectSpec {
     EffectParams params;
     EffectType type() const { return static_cast<EffectType>(params.index()); }
@@ -482,6 +511,7 @@ std::unique_ptr<Effect> make_corner_sparks(const CornerSparksParams &params = {}
 std::unique_ptr<Effect> make_polar_noise(const PolarNoiseParams &params = {});
 std::unique_ptr<Effect> make_phrase_fill(const PhraseFillParams &params = {});
 std::unique_ptr<Effect> make_ring_automaton(const RingAutomatonParams &params = {});
+std::unique_ptr<Effect> make_arm_notes(const ArmNotesParams &params = {});
 
 // Effects are immutable once made, so copies of a scene (for the show thread) share them. `spec`
 // describes `effect` for saving and editing; make_layer (engine/effect_spec.h) keeps them in step,

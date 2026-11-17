@@ -19,7 +19,10 @@
 // - build, otherwise: the end of a breakdown where the high band (hats, 8 to 12 kHz) rises at
 //   least build_min_rise_db above the breakdown's quietest bar, up to the kick's return;
 // - drop: the first drop_bars bars after a breakdown of at least drop_min_breakdown_bars
-//   (SPEC 18 A9: the kick returning after 8 bars or more is a drop);
+//   (SPEC 18 A9: the kick returning after 8 bars or more is a drop); with drop_rule 1 (off by
+//   default, Batch G) instead the first drop_bars bars of kick after any breakdown with a build,
+//   or after a breakdown alone with drop_after_breakdown, ending earlier at a boundary of the
+//   texture, novelty or energy rules inside it;
 // - groove: every other bar with kicks.
 // - energy: grooves split where the level changes by energy_step_db or more between phrases (a
 //   groove that steps up); every section then gets an energy level, low, mid or high, from its
@@ -28,6 +31,14 @@
 //   texture (the five bands' levels and the bass and hats onset density, each scaled over the
 //   track) differs from the bar before by texture_step or more (the kick runs on: a layer comes
 //   in, the bass changes; on the owner's labelled tracks most changes are of this kind);
+// - block novelty (novelty_step > 0, off by default): a groove or drop also splits on a 4-bar
+//   line where the mean feature vector of the novelty_bars bars after it (the texture plus the
+//   residual's flatness and log centroid, each scaled over the track; without a residual the
+//   texture alone) differs from the mean of the novelty_bars bars before (both clipped to the run
+//   of the label) by novelty_step or more, in texture_step's unit, when that line's novelty is the
+//   largest within 4 bars either side and both pieces are at least 4 bars (Foote's checkerboard
+//   novelty in block-mean form: a one-bar fill moves a 4-bar mean by a quarter, a lasting change
+//   by all of it);
 // - build starts within build_snap_bars of a 4-bar line of the phrase grid move onto it.
 // Confidence is the share of beats in the section that agree with its kick state.
 // Assumptions: 4/4 on the beat tracker's grid. Deterministic. Latency: non-causal (file mode).
@@ -67,6 +78,17 @@ struct SectionParams {
     double predrop_max_bars = 4.0;
     double break_max_bars = 4.0;
     double fill_distance = 2.5; // A phrase's last bar this far from the rest of it is a fill.
+    // Block novelty (Batch C): 0 off. A groove or drop also splits on a 4-bar line where the mean
+    // of the novelty_bars bars after it differs from the mean of those before by novelty_step
+    // (texture_step's unit), the largest within 4 bars either side, each piece at least 4 bars.
+    double novelty_step = 0.0;
+    double novelty_bars = 4.0;
+    // Drops (Batch G): 0 today's rule (the first drop_bars bars after a kickless run of at least
+    // drop_min_breakdown_bars); 1 the owner's: the first drop_bars bars of kick after a breakdown
+    // with a build, or after a breakdown alone when drop_after_breakdown is 1, ending earlier at
+    // a texture, novelty or energy boundary inside it (the rest is groove).
+    double drop_rule = 0.0;
+    double drop_after_breakdown = 1.0;
 };
 
 // One bar of the grid as the section rules see it (also printed by psyight_analyse --bars).

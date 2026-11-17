@@ -86,6 +86,25 @@ struct EngineInputs {
     double since_build_s = 0.0;
     double build_length_s = 0.0;
     bool build_end_known = false; // As section_end_known.
+    // 0 to 1 through a build, never falling within it; 0 outside builds. File mode: the larger of
+    // the riser and the build progress (a quiet last bar holds what the build reached). Live mode,
+    // which cannot know the build's length: ramp = 1 - 2^(-since_build_s / phrase), and the
+    // larger of the ramp and riser * (0.5 + 0.5 ramp): the riser lifts it to a half fast, the
+    // ramp climbs half the remaining way each phrase.
+    double tension = 0.0;
+    // Breaks, fills and pre-drops (SPEC 6.6.1), file mode: the events engine_events gives and the
+    // section's pre-drop. Live mode leaves the defaults.
+    bool in_break = false;         // Inside a break event.
+    double since_break_s = kNever; // Since the latest break started.
+    double break_length_s = 0.0;   // Of the break in progress...
+    double break_progress = 0.0;   // ...and how far through, 0 to 1.
+    bool in_fill = false;          // Inside a fill event...
+    double fill_progress = 0.0;    // ...and how far through.
+    bool in_predrop = false;       // From the section's predrop_s to its end...
+    double predrop_progress = 0.0; // ...and how far through.
+    double predrop_length_s = 0.0; // The section's pre-drop; 0: it has none.
+    double until_drop_s = kNever;  // To the next drop, from a build or breakdown before one.
+    int section_phase = -1;        // DetectedSection::phase (0 for A...); -1 none.
     // The last kNoteHistory bass notes, newest first; entry 0 agrees with the bass fields above.
     // Live mode knows the latest note and only the onset times of three before it (length 0).
     std::array<NoteEvent, kNoteHistory> notes{};
@@ -109,17 +128,25 @@ struct EngineInputs {
 struct SectionTimeline {
     std::vector<DetectedSection> sections;
     std::vector<double> phrase_starts_s;
-    std::vector<float> riser; // For these sections' builds (riser_curve).
+    std::vector<float> riser;          // For these sections' builds (riser_curve).
+    std::vector<DetectedEvent> events; // The labels' breaks and fills, in time order.
 };
 
+// The breaks and fills the engine reads: the timeline's when one is given (labelled), else the
+// analysis's detected ones only when detected_events (AutomationParams::detected_events), else
+// none.
+const std::vector<DetectedEvent> &
+engine_events(const TrackAnalysis &analysis, const SectionTimeline *timeline, bool detected_events);
+
 EngineInputs inputs_at(const TrackAnalysis &analysis, const Grid &grid, double t_s,
-                       const SectionTimeline *timeline = nullptr);
+                       const SectionTimeline *timeline = nullptr, bool detected_events = false);
 
 // The timeline for sections edited by hand: them (with their energy from the analysis's bars),
 // the phrases restarting at each (phrases of the default length from the analysis's phrase
-// offset, on `grid`), and the riser curve through their builds.
+// offset, on `grid`), the riser curve through their builds, and the labelled events.
 SectionTimeline section_timeline(const TrackAnalysis &analysis, const Grid &grid,
-                                 std::vector<DetectedSection> sections);
+                                 std::vector<DetectedSection> sections,
+                                 std::vector<DetectedEvent> events = {});
 
 // Live mode (SPEC 4.3): from the latest causal state, at render time t_s on the capture clock.
 // The beat, bar, phrase and slot come from the loop's prediction, so they carry no analysis
