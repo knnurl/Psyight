@@ -12,8 +12,8 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
-#include <filesystem>
 #include <cstdint>
+#include <filesystem>
 #include <random>
 #include <vector>
 
@@ -46,9 +46,9 @@ LinkPacket beat_packet(int device, double bpm, double pitch, int beat_in_bar, st
     LinkPacket p;
     p.t_ns = t_ns;
     p.port = prodjlink::kBeatPort;
-    p.bytes = prodjlink::encode(prodjlink::Beat{"CDJ-3000", device, bpm, pitch, beat_in_bar,
-                                                static_cast<std::uint32_t>(60000.0 / (bpm * (1 + pitch))),
-                                                0});
+    p.bytes = prodjlink::encode(
+        prodjlink::Beat{"CDJ-3000", device, bpm, pitch, beat_in_bar,
+                        static_cast<std::uint32_t>(60000.0 / (bpm * (1 + pitch))), 0});
     return p;
 }
 
@@ -57,8 +57,8 @@ LinkPacket position_packet(int device, double playhead_ms, double length_s, std:
     LinkPacket p;
     p.t_ns = t_ns;
     p.port = prodjlink::kBeatPort;
-    p.bytes = prodjlink::encode(
-        prodjlink::Position{"CDJ-3000", device, length_s, playhead_ms, 0.0, bpm});
+    p.bytes =
+        prodjlink::encode(prodjlink::Position{"CDJ-3000", device, length_s, playhead_ms, 0.0, bpm});
     return p;
 }
 
@@ -319,8 +319,8 @@ TEST_CASE("live on the link: a wrong grid falls back to the loop, and stays out"
         LinkRig rig;
         const double period = 0.4;
         // Half a beat off, or 1% fast from a beat that agreed.
-        rig.grid = half_beat ? fixed_grid(1.0 + 0.5 * period, period)
-                             : fixed_grid(1.0, period / 1.01);
+        rig.grid =
+            half_beat ? fixed_grid(1.0 + 0.5 * period, period) : fixed_grid(1.0, period / 1.01);
         int fell_at = -1;
         for (int b = 0; b < 400; ++b) {
             rig.kick(1.0 + b * period);

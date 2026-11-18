@@ -180,8 +180,8 @@ struct LinkGrid {
     int deck = 0;
     // Changes on a new track or a new source deck: the sections start afresh.
     long long generation = 0;
-    double period_s = 0.0; // As heard (the pitch applied).
-    double anchor_s = 0.0; // A link beat on the live clock, as the packets say...
+    double period_s = 0.0;     // As heard (the pitch applied).
+    double anchor_s = 0.0;     // A link beat on the live clock, as the packets say...
     long long anchor_beat = 0; // ...and its number in the link's count.
     bool downbeat_known = false;
     long long downbeat_beat = 0; // A link beat that is a downbeat.
@@ -287,7 +287,8 @@ struct LiveState {
     int link_fallbacks = 0;     // Times the kicks' disagreement sent live mode back to its loop.
     int link_adoptions = 0;     // Times the link became the grid.
     double link_status_since_s = 0.0;
-    long long link_generation = -1; // The grid's generation last seen (sections afresh on a new one).
+    long long link_generation =
+        -1; // The grid's generation last seen (sections afresh on a new one).
 
     bool operator==(const LiveState &) const = default; // Tests: determinism.
 };
@@ -329,13 +330,13 @@ class LiveBeat {
 
   private:
     void set_section(LiveState &state, LiveSection section, double start_s);
-    double published(double period_s) const; // Rounded to whole BPM when whole_bpm.
+    double published(double period_s) const;          // Rounded to whole BPM when whole_bpm.
     void count_run(LiveState &state, long long beat); // Runs, downbeats and sections of a kick.
     void link_kick(LiveState &state, double t_s);     // A kick while following.
     void judge_link_kick(LiveState &state, double t_s);
     void adopt_link(LiveState &state, double t_s);
     void leave_link(LiveState &state, LinkStatus status, double t_s);
-    void apply_link(LiveState &state) const; // The link's grid into the beat fields.
+    void apply_link(LiveState &state) const;         // The link's grid into the beat fields.
     void start_afresh(LiveState &state, double t_s); // A new track: the sections from an intro.
 
     LiveParams params_;

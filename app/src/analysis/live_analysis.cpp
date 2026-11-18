@@ -711,7 +711,7 @@ void LiveBeat::count_run(LiveState &s, long long beat) {
         const long long gap = s.last_run_beat == kNoBeat ? 0 : start - s.last_run_beat;
         const double start_s = time_of(s, start);
         if (gap >= 4 && !link_downbeat()) { // The link's bar wins while it is followed.
-            s.downbeat_beat = start; // The kick returns after a bar or more: a downbeat.
+            s.downbeat_beat = start;        // The kick returns after a bar or more: a downbeat.
             s.last_break_beat = start;
             s.downbeat_from_novelty = false;
         }
@@ -882,7 +882,8 @@ void LiveBeat::set_link_downbeat(LiveState &s, double t_s) {
 void LiveBeat::adopt_link(LiveState &s, double t_s) {
     // The link's beats take the live numbers nearest them, so runs continue across the change.
     const double anchor_s = link_.anchor_s + delay_s_ + 1e-3 * params_.link_trim_ms + link_nudge_s_;
-    const double link_beat = static_cast<double>(link_.anchor_beat) + (t_s - anchor_s) / link_.period_s;
+    const double link_beat =
+        static_cast<double>(link_.anchor_beat) + (t_s - anchor_s) / link_.period_s;
     if (s.tempo_known) {
         link_offset_ = std::llround(position(s, t_s) - link_beat);
     } else {
@@ -958,8 +959,9 @@ void LiveBeat::judge_link_kick(LiveState &s, double t_s) {
     const double raw = (t_s - link_.anchor_s) / period; // Link beats, before the delay.
     const double error_s = (raw - std::round(raw)) * period;
     bool agrees = false;
-    const int window = std::clamp(delay_known_ ? params_.link_delay_window : params_.link_delay_kicks,
-                                  1, static_cast<int>(delay_errors_.size()));
+    const int window =
+        std::clamp(delay_known_ ? params_.link_delay_window : params_.link_delay_kicks, 1,
+                   static_cast<int>(delay_errors_.size()));
     if (!delay_known_) {
         agrees = std::abs(error_s) <= 1e-3 * params_.link_max_delay_ms;
     } else {
