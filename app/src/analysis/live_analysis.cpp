@@ -905,6 +905,10 @@ void LiveBeat::leave_link(LiveState &s, LinkStatus status, double t_s) {
     if (status == LinkStatus::disagrees) {
         link_rejected_ = true;
         ++s.link_fallbacks;
+        // A wrong delay is one cause of disagreement (an intro's kick sounding later than the
+        // groove's): measure it again from the next kicks.
+        delay_known_ = false;
+        delay_count_ = 0;
     }
     s.link_status = status;
     s.link_status_since_s = t_s;
@@ -981,6 +985,11 @@ void LiveBeat::judge_link_kick(LiveState &s, double t_s) {
             const auto mid = recent.begin() + delay_count_ / 2;
             std::nth_element(recent.begin(), mid, recent.begin() + delay_count_);
             delay_s_ = *mid;
+            if (!delay_known_) {
+                // Judged afresh against the delay: the agreement so far used the wide window.
+                link_kick_count_ = 0;
+                link_kick_next_ = 0;
+            }
             delay_known_ = true;
         }
     }

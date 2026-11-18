@@ -145,7 +145,8 @@ struct LiveParams {
     double link_new_track_jump_s = 4.0;
     // The audio delay (CDJ to mixer to room to capture clock): the median error of the first
     // link_delay_kicks kicks within link_max_delay_ms of the link's beats, then of the last
-    // link_delay_window agreeing kicks. The operator's trim adds to it.
+    // link_delay_window agreeing kicks; measured again after a fallback. The operator's trim adds
+    // to it.
     double link_max_delay_ms = 80.0;
     int link_delay_kicks = 8;
     int link_delay_window = 32; // At most 64.

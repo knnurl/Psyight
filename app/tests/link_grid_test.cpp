@@ -374,6 +374,34 @@ TEST_CASE("live on the link: re-adopted after a passage that disagreed") {
     CHECK(std::abs(rig.phase_error_s(1.0 + 119.5 * period, 1.0, period)) < 1e-6);
 }
 
+TEST_CASE("live on the link: a delay measured on an intro's late kick is measured again") {
+    // The intro's kick sounds 45 ms after the beat, the groove's on it (Pops Master): the first
+    // eight kicks set 45 ms, the groove disagrees, live mode falls back, measures the delay
+    // again and takes the link back.
+    LinkRig rig;
+    const double period = 0.4;
+    rig.grid = fixed_grid(1.0, period);
+    for (int b = 0; b < 8; ++b) {
+        rig.kick(1.0 + b * period + 0.045);
+    }
+    CHECK(rig.state.link_delay_ms == doctest::Approx(45.0).epsilon(1e-6));
+    int fell_at = -1, back_at = -1;
+    for (int b = 8; b < 96; ++b) {
+        rig.kick(1.0 + b * period);
+        if (fell_at < 0 && rig.state.link_status == LinkStatus::disagrees) {
+            fell_at = b;
+        }
+        if (fell_at >= 0 && back_at < 0 && rig.state.link_status == LinkStatus::following) {
+            back_at = b;
+        }
+    }
+    REQUIRE(fell_at > 0);
+    REQUIRE(back_at > fell_at);
+    CHECK(back_at - fell_at <= 48);
+    CHECK(rig.state.link_delay_ms == doctest::Approx(0.0).epsilon(1e-6));
+    CHECK(std::abs(rig.phase_error_s(1.0 + 95.5 * period, 1.0, period)) < 1e-6);
+}
+
 TEST_CASE("live on the link: a new track starts the sections afresh and keeps the grid") {
     LinkRig rig;
     const double period = 0.4;
