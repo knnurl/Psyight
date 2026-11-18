@@ -30,17 +30,24 @@ Byte offsets come from Deep Symmetry's protocol analysis and the TCNet V3.5.1B s
 5. **The lead deck.** The show follows one deck, among those playing. What the room hears comes, best first, from the mixer's MIDI faders (each channel's fader level times its crossfader side, so a blend is a proportion), else the link's on-air flags, else the deck that started playing last. With two decks audible (a blend), the current lead is kept until it goes quiet (fader down, off air) or stops, unless the other reaches a groove or drop while the lead is in its outro or intro (the incoming drop is what must land). The operator can force a deck. The mixer channel to player mapping is taken as channel n to player n, and can be set by hand.
 6. **Follow mode reuses file mode.** The lead deck's matched file is analysed ahead (as the media player preloads), and the show renders from that analysis at the deck's position: section ends, builds and drops known in advance (EngineInputs::section_end_known). Decks that load a track are analysed while they cue.
 7. **Recorded and replayable.** Link packets are logged as JSON lines in the format `djlink_log.py` writes (steady clock ns, port, source, hex), alongside live recordings, and `psyight_follow_check` replays a log (or a simulated session) offline.
+8. **Works without the files (owner, 2026-11-18).** Most guest DJs' tracks are not on the laptop, so follow mode has three cases, and the one that needs nothing is built first:
+   - A. The laptop has the file: matched by length and BPM, the show from its file-mode analysis (decision 6).
+   - B. No file, but the Bridge is running: the deck's beat grid, whole-track waveform and cues requested from the Bridge on localhost (the booth network untouched), so energy dips and returns, and the DJ's hot cues, are known ahead [Verify: what the Bridge gives without a licensed application]. After the hardware day.
+   - C. No file, no Bridge data: link-assisted live mode. Live audio still finds the sections, but the lead deck's beats give live mode its tempo, beat phase and downbeat from the first beat (no acquisition, no lock time, no lost lock between grooves), and a new lead deck or a new track on it starts the sections afresh (an intro), as a silence does. The kicks heard are checked against the link's beats: their median phase error is the audio delay (CDJ to mixer to room, trimmable), and when the kicks keep disagreeing (a track whose grid the DJ never fixed in rekordbox) live mode falls back to its own loop and says so.
+   Also cheap, later: the DJ's playlist or a USB copy before the gig turns tracks into case A; the live analysis of each track kept by length and BPM gives a replayed track the look-ahead.
 
 ## Phases (each a commit, each tested)
 
-1. Packets and decoders: the packet log format (read and write), Pro DJ Link (keep-alive, beat, on-air, absolute position) and TCNet (header, time packet) decoders, and matching encoders for the simulator and tests.
-2. Deck state: deck updates applied per device, position extrapolated, stale decks timed out.
-3. Track matching: candidates from a library by length and BPM; confirmation by kick alignment, which also measures the audio delay.
-4. Follow engine: the lead deck (from MIDI fader levels, on-air flags or the last started), handovers in a blend, the track time to render, what comes next (the next section and drop, and the time to them).
-5. Simulator: a scripted DJ session as packets in both protocols (decks load, play, pitch, blend, stop).
-6. Listener: a passive UDP listener thread per protocol, snapshots for other threads, the packet log written as it runs.
-7. `psyight_follow_check`: a link log or a simulated session, plus a music folder or rekordbox XML, gives the timeline (lead deck, matched track, position, sections ahead), and optionally renders the show from the matched files.
-8. App: Show > Follow (source: off, Pro DJ Link, TCNet, simulator, a log; decks; matches with a manual override; the lead; the offset), the mixer's MIDI faders read through the existing MIDI input (the control map learnt by moving each fader, saved with the project), the show driven from the lead deck's file, the analysis view following the deck.
+1. Packets and decoders: the packet log format (read and write), Pro DJ Link (keep-alive, beat, on-air, absolute position) and TCNet (header, time packet) decoders, and matching encoders for the simulator and tests. Done.
+2. Deck state: deck updates applied per device, position extrapolated, stale decks timed out. Done.
+3. Link grid for live mode (case C): a deck's beats as live mode's grid (tempo, beat phase, downbeat) through a clock bridge between the packets' steady clock and the capture clock; the audio delay from the kicks; the fallback to live mode's own loop when the kicks disagree; a new track or lead starts the sections afresh. With no link grid given, live mode is unchanged (byte-identical). Measured on the labelled tracks with a link log synthesised from their labelled grids (an ideal link: the ceiling, not the field figure): lock time, downbeats on the right bar, sections against the labels, with and without the link.
+4. Follow engine: the lead deck (from MIDI fader levels, on-air flags or the last started), handovers in a blend, the operator's forced deck, the time left on the lead's track; what comes next (the next section and drop) when the lead's track is known (cases A and B), as an input the engine already takes.
+5. Track matching (case A): candidates from a library by length and BPM; confirmation by kick alignment.
+6. Bridge data (case B), once the hardware day shows what the Bridge sends.
+7. Simulator: a scripted DJ session as packets in both protocols (decks load, play, pitch, blend, stop).
+8. Listener: a passive UDP listener thread per protocol, snapshots for other threads, the packet log written as it runs.
+9. `psyight_follow_check`: a link log or a simulated session, plus a music folder or rekordbox XML, gives the timeline (lead deck, matched track, position, sections ahead), and optionally renders the show from the matched files.
+10. App: Show > Follow (source: off, Pro DJ Link, TCNet, simulator, a log; decks; matches with a manual override; the lead; the offset), the mixer's MIDI faders read through the existing MIDI input (the control map learnt by moving each fader, saved with the project), live mode on the link grid, the show driven from the lead deck's file when there is one, the analysis view following the deck.
 
 ## On the hardware day (owner)
 
