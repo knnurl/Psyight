@@ -1,8 +1,14 @@
 """Writes the rig preset "Cagan flat" from "Cagan 3D" (docs/PLAN_CAGAN_PACK.md section 2).
 
     python cagan_rig.py "<rigs folder>/Cagan 3D.json"
+    python cagan_rig.py --groups-into "<rigs folder>/Cagan 3D.json"
 
-Reads the given file, never writes it, and writes "Cagan flat.json" beside it:
+--groups-into adds the groups below to the given file's strips in place (a copy of it first,
+"<name>.json.bak" beside it), and changes nothing else: shape, counts and wiring stay, and no
+domes are added, so the Cagan packs light it apart from their dome layers. Run again, it adds
+nothing.
+
+Without it, reads the given file, never writes it, and writes "Cagan flat.json" beside it:
 - z scaled by 0.2, so the 25 cm cone becomes 5 cm deep with the layer order kept [Verify: real
   layer depth];
 - three domes appended, one strip each: an inner ring of 12 pixels and an outer ring of 24 at
@@ -17,6 +23,7 @@ from the front; the pistil, standing straight out, becomes a dense 6 cm stub.
 import json
 import math
 import os
+import shutil
 import sys
 
 Z_SCALE = 0.2
@@ -82,7 +89,27 @@ def added_groups(strip):
 CENTRE = (0.0, 1.602)
 
 
+def groups_into(path):
+    rig = json.load(open(path, encoding="utf-8"))
+    added = 0
+    for s in rig["strips"]:
+        new = [g for g in added_groups(s) if g not in s["groups"]]
+        s["groups"] = list(s["groups"]) + new
+        added += len(new)
+    if not added:
+        print(f"{path}: has the groups already, unchanged")
+        return
+    shutil.copyfile(path, path + ".bak")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(rig, f, indent=1)
+    print(f"wrote {path}: {added} group tags added to {len(rig['strips'])} strips "
+          f"(was {path}.bak)")
+
+
 def main():
+    if sys.argv[1] == "--groups-into":
+        groups_into(sys.argv[2])
+        return
     src = sys.argv[1]
     rig = json.load(open(src, encoding="utf-8"))
     strips = []
