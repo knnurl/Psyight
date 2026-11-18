@@ -346,3 +346,21 @@ TEST_CASE("arm notes: scale step, trail, and the same frame twice") {
     CHECK(level(out[pixels_of(rig, 5).back()]) > 0.01f);
     CHECK(render({trail}, rig, t) == out);
 }
+
+TEST_CASE("missing groups: masks no strip carries, sorted, once each") {
+    const Rig rig = flower(); // Only "arms" is tagged.
+    const auto layer = [](std::string group) {
+        Layer l;
+        l.group = std::move(group);
+        return l;
+    };
+    Scene a;
+    a.layers = {layer("rim"), layer(""), layer("arms")};
+    Scene b;
+    b.layers = {layer("domes"), layer("rim")};
+    CHECK(missing_groups({a, b}, rig) == std::vector<std::string>{"domes", "rim"});
+    CHECK(missing_groups({}, rig).empty());
+    Scene c;
+    c.layers = {layer("arms"), layer("")};
+    CHECK(missing_groups({c}, rig).empty());
+}

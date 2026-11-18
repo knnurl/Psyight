@@ -473,4 +473,25 @@ std::vector<Scene> default_scenes() {
     return scenes;
 }
 
+std::vector<std::string> missing_groups(const std::vector<Scene> &scenes, const Rig &rig) {
+    std::vector<std::string> missing;
+    for (const Scene &scene : scenes) {
+        for (const Layer &layer : scene.layers) {
+            const std::string &g = layer.group;
+            if (g.empty() || std::find(missing.begin(), missing.end(), g) != missing.end()) {
+                continue;
+            }
+            const bool carried =
+                std::any_of(rig.strips.begin(), rig.strips.end(), [&](const StripSpec &s) {
+                    return std::find(s.groups.begin(), s.groups.end(), g) != s.groups.end();
+                });
+            if (!carried) {
+                missing.push_back(g);
+            }
+        }
+    }
+    std::sort(missing.begin(), missing.end());
+    return missing;
+}
+
 } // namespace psyight

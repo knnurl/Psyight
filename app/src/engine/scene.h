@@ -579,6 +579,10 @@ Frame render_scene(const Scene &scene, const Rig &rig, const EngineInputs &input
 void remove_layer(Scene &scene, size_t index);
 void swap_layers(Scene &scene, size_t a, size_t b);
 
+// The group masks the scenes' layers use that no strip of the rig carries, sorted, each once:
+// those layers render nothing on this rig (a pack made for another rig).
+std::vector<std::string> missing_groups(const std::vector<Scene> &scenes, const Rig &rig);
+
 // Plasma (alpha), conveyor (add), shimmer (add), sparkle (add), shockwave (screen).
 Scene default_scene();
 

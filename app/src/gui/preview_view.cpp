@@ -2349,6 +2349,22 @@ const std::string &PreviewView::current_pack() {
     return pack_name_;
 }
 
+void PreviewView::draw_missing_groups(const std::vector<Scene> &scenes) const {
+    const std::vector<std::string> missing = missing_groups(scenes, config_.rig);
+    if (missing.empty()) {
+        return;
+    }
+    std::string names;
+    for (const std::string &g : missing) {
+        names += (names.empty() ? "" : ", ") + g;
+    }
+    ImGui::TextColored(theme().warning, "This rig has no %s: those layers stay dark.",
+                       names.c_str());
+    ImGui::SetItemTooltip("The scenes light strips by group, and no strip of this rig carries "
+                          "these. Load the rig the pack was made for (Rig tab), or add the groups "
+                          "to its strips.");
+}
+
 void PreviewView::draw_post_effects(Scene &scene) {
     if (!tier_at_least(Tier::tune)) {
         return;
@@ -2586,6 +2602,7 @@ void PreviewView::draw_library() {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", preset_status_.c_str());
     }
+    draw_missing_groups(project_.project().scenes);
     if (ImGui::BeginPopup("##show packs")) {
         const auto item = [&](const ShowPack &pack) {
             if (ImGui::Selectable(pack.name.c_str())) {
@@ -2625,6 +2642,7 @@ void PreviewView::draw_library() {
             ImGui::Text("Replace the scenes, palettes and automation with %s?",
                         pending_pack_->name.c_str());
             ImGui::TextDisabled("Macro values, the rig, limiters and output stay.");
+            draw_missing_groups(pending_pack_->scenes);
             if (primary_button("Load")) {
                 apply_show_pack(project_.edit(), *pending_pack_);
                 project_.changed();
@@ -3041,6 +3059,7 @@ void PreviewView::draw_browser(bool *open) {
             ImGui::Text("Replace the scenes, palettes and automation with %s?",
                         pending_pack_->name.c_str());
             ImGui::TextDisabled("Macro values, the rig, limiters and output stay.");
+            draw_missing_groups(pending_pack_->scenes);
             if (primary_button("Load")) {
                 apply_show_pack(project_.edit(), *pending_pack_);
                 project_.changed();

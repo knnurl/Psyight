@@ -133,6 +133,8 @@ class PreviewView {
     // The pack whose scenes (by name, in order) the show has; else the pack last loaded, with
     // pack_edited_ set; else "custom".
     const std::string &current_pack();
+    // A warning when the scenes mask layers to groups this rig lacks (they render nothing).
+    void draw_missing_groups(const std::vector<Scene> &scenes) const;
     void draw_scene_presets();   // In the scene editor: replace this scene or add one; save.
     void draw_palette_library(); // In Palettes: add from the library; save one.
     void apply_pending_scene_preset();
