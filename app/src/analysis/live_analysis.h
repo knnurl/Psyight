@@ -150,17 +150,18 @@ struct LiveParams {
     int link_delay_kicks = 8;
     int link_delay_window = 32; // At most 64.
     double link_trim_ms = 0.0;
-    // Agreement: a kick within link_agree_beats of a link beat (plus the delay). Fallback when,
-    // over the last link_check_bars bars with link_check_min_kicks kicks or more, the beats with
-    // an agreeing kick fall under link_fallback_share of min(kicks, beats); re-adoption when, over
-    // link_readopt_bars bars with link_readopt_min_kicks kicks or more, they reach
+    // Agreement: a kick within link_agree_beats of a link beat (plus the delay), judged by link
+    // beat (the beats holding a kick; one holding several, a roll or a fill, counts once).
+    // Fallback when, over the last link_check_bars bars with link_check_min_beats such beats or
+    // more, those holding an agreeing kick fall under link_fallback_share of them; re-adoption
+    // when, over link_readopt_bars bars with link_readopt_min_beats or more, they reach
     // link_readopt_share.
     double link_agree_beats = 0.06;
     int link_check_bars = 4;
-    int link_check_min_kicks = 8;
+    int link_check_min_beats = 8;
     double link_fallback_share = 0.5;
     int link_readopt_bars = 8;
-    int link_readopt_min_kicks = 16;
+    int link_readopt_min_beats = 16;
     double link_readopt_share = 0.9;
 };
 

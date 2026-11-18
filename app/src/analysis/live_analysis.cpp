@@ -991,12 +991,13 @@ void LiveBeat::judge_link_kick(LiveState &s, double t_s) {
     link_kick_next_ = (link_kick_next_ + 1) % static_cast<int>(link_kicks_.size());
     link_kick_count_ = std::min(link_kick_count_ + 1, static_cast<int>(link_kicks_.size()));
 
-    // Over the last `bars` bars: -1 too few kicks, else whether the beats holding an agreeing
-    // kick reach `share` of min(kicks, beats).
-    const auto judged = [&](int bars, int min_kicks, double share) {
+    // Over the last `bars` bars, by link beat (a beat holding several kicks, a roll or a fill,
+    // counts once): -1 for under `min_beats` beats with a kick, else whether the beats holding
+    // an agreeing kick reach `share` of them.
+    const auto judged = [&](int bars, int min_beats, double share) {
         const double from_s = t_s - 4.0 * bars * period;
-        int kicks = 0, beats = 0;
-        long long last_beat = kNoBeat;
+        int beats = 0, agreeing = 0;
+        long long last_beat = kNoBeat, last_agreeing = kNoBeat;
         for (int i = 0; i < link_kick_count_; ++i) {
             const int at = (link_kick_next_ - 1 - i + 2 * static_cast<int>(link_kicks_.size())) %
                            static_cast<int>(link_kicks_.size());
@@ -1004,24 +1005,27 @@ void LiveBeat::judge_link_kick(LiveState &s, double t_s) {
             if (kick.t_s < from_s) {
                 break;
             }
-            ++kicks;
-            if (kick.agrees && kick.beat != last_beat) { // Newest first: beats only fall.
+            if (kick.beat != last_beat) { // Newest first: beats only fall.
                 ++beats;
                 last_beat = kick.beat;
             }
+            if (kick.agrees && kick.beat != last_agreeing) {
+                ++agreeing;
+                last_agreeing = kick.beat;
+            }
         }
-        if (kicks < min_kicks) {
+        if (beats < min_beats) {
             return -1;
         }
-        return beats >= share * std::min(kicks, 4 * bars) ? 1 : 0;
+        return agreeing >= share * beats ? 1 : 0;
     };
     if (link_following_) {
-        if (judged(params_.link_check_bars, params_.link_check_min_kicks,
+        if (judged(params_.link_check_bars, params_.link_check_min_beats,
                    params_.link_fallback_share) == 0) {
             leave_link(s, LinkStatus::disagrees, t_s);
         }
     } else if (link_rejected_ && delay_known_ &&
-               judged(params_.link_readopt_bars, params_.link_readopt_min_kicks,
+               judged(params_.link_readopt_bars, params_.link_readopt_min_beats,
                       params_.link_readopt_share) == 1) {
         adopt_link(s, t_s);
     }
