@@ -299,7 +299,7 @@ TEST_CASE("live on the link: the grid from the first beat, the audio delay from 
     CHECK(rig.state.link_status == LinkStatus::following);
 }
 
-TEST_CASE("live on the link: a 16th kick roll is not disagreement") {
+TEST_CASE("live on the link: a 16th kick roll or a percussion burst is not disagreement") {
     LinkRig rig;
     const double period = 0.4;
     rig.grid = fixed_grid(1.0, period);
@@ -311,6 +311,14 @@ TEST_CASE("live on the link: a 16th kick roll is not disagreement") {
     }
     CHECK(rig.state.link_status == LinkStatus::following);
     CHECK(rig.state.link_fallbacks == 0);
+    // A burst of percussion taken for kicks, 13 hits over five beats off the grid (as Phase
+    // Change's intro): five beats hold them, under the eight a judgement needs.
+    LinkRig burst;
+    burst.grid = fixed_grid(1.0, period);
+    for (int h = 0; h < 13; ++h) {
+        burst.kick(5.0 + 0.137 + h * 0.15);
+    }
+    CHECK(burst.state.link_status == LinkStatus::following);
 }
 
 TEST_CASE("live on the link: a wrong grid falls back to the loop, and stays out") {

@@ -582,11 +582,13 @@ void print_link(const LiveAnalyser &live, const LinkFeed &feed, const std::strin
                 "RMS %.2f ms\n",
                 source.c_str(), feed.deck, feed.packets.size(), feed.bridge.pairs(),
                 1e6 * (feed.bridge.rate() - 1.0), feed.bridge.residual_rms_ms());
-    std::printf("  link grid: first followed at %.2f s; delay %s %.1f ms (known at %.1f s); "
-                "fallbacks %d, adoptions %d, generations %d; status changes:%s%s\n",
-                first_s, end.link_delay_known ? "measured" : "not measured", end.link_delay_ms,
-                delay_at_s, end.link_fallbacks, end.link_adoptions, generations,
-                changes.empty() ? " none" : changes.c_str(), shown > 12 ? " ..." : "");
+    std::printf(
+        "  link grid: first followed at %.2f s, first kick at %.2f s; delay %s %.1f ms (known at "
+        "%.1f s); fallbacks %d, adoptions %d, generations %d; status changes:%s%s\n",
+        first_s, live.recorded_kicks().empty() ? -1.0 : live.recorded_kicks().front(),
+        end.link_delay_known ? "measured" : "not measured", end.link_delay_ms, delay_at_s,
+        end.link_fallbacks, end.link_adoptions, generations,
+        changes.empty() ? " none" : changes.c_str(), shown > 12 ? " ..." : "");
 }
 
 // --score-sections: the live sections as labels (in hindsight: each declared section from its
