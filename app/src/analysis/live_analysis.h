@@ -32,6 +32,14 @@
 // averages, as the 50 ms ones fluctuate past the thresholds. Drop when the kick returns after
 // drop_after_bars bars, groove otherwise; phrases restart at section starts.
 //
+// Link grid (docs/PLAN_FOLLOW_MODE.md, phase 3 detail): given a deck's beats (LinkGrid, from
+// link/link_grid.h), the loop neither acquires nor steers: tempo, phase and downbeat are the
+// link's plus the measured audio delay, and the kicks feed runs and sections on its beats. The
+// kicks are judged against it; when they keep disagreeing, live mode returns to its own loop
+// (LiveState::link_status says so) and takes the link again when they agree for long enough. A
+// new generation (a new track or source deck) starts the sections afresh. Without a grid none of
+// this runs: the states are those of live mode alone.
+//
 // Latency, measured from the audio a decision describes: the student's lookahead plus one frame
 // for kicks and hats, plus three for bass onsets (latency_s), plus up to one hop of buffering. The
 // beat phase is predicted, so it carries no latency once locked. Allocates only in prepare(),
@@ -115,6 +123,47 @@ struct LiveParams {
     double agc_min_db = -6.0;
     double agc_max_db = 24.0;
     double agc_slew_db_per_s = 3.0;
+
+    // Link grid (docs/PLAN_FOLLOW_MODE.md, phase 3 detail): a deck's beats as the grid. Unused
+    // while no grid is given.
+    // The clock bridge: a least-squares fit over the last link_clock_pairs (live clock, steady
+    // clock) pairs; under link_clock_min_span_s of pairs an offset only; the rate within
+    // link_clock_max_drift_ppm of 1.
+    int link_clock_pairs = 60; // At most ClockBridge::kMaxPairs.
+    double link_clock_min_span_s = 5.0;
+    double link_clock_max_drift_ppm = 1000.0;
+    // The tracker: each beat packet's arrival moves the grid's phase link_phase_gain of the way
+    // (network jitter smoothed), or all the way when over link_rephase_beats off (a seek, a cue).
+    double link_phase_gain = 0.3;
+    double link_rephase_beats = 0.1;
+    double link_stale_beats = 2.0; // No beat packet for this many beats: no grid.
+    // A new track on the source deck (sections afresh): its length changes by
+    // link_new_track_length_s, or its playhead lands within link_new_track_start_s of the start
+    // after being link_new_track_jump_s or more further on.
+    double link_new_track_length_s = 0.5;
+    double link_new_track_start_s = 10.0;
+    double link_new_track_jump_s = 4.0;
+    // The audio delay (CDJ to mixer to room to capture clock): the median error of the first
+    // link_delay_kicks kicks within link_max_delay_ms of the link's beats, then of the last
+    // link_delay_window agreeing kicks; measured again after a fallback. The operator's trim adds
+    // to it.
+    double link_max_delay_ms = 80.0;
+    int link_delay_kicks = 8;
+    int link_delay_window = 32; // At most 64.
+    double link_trim_ms = 0.0;
+    // Agreement: a kick within link_agree_beats of a link beat (plus the delay), judged by link
+    // beat (the beats holding a kick; one holding several, a roll or a fill, counts once).
+    // Fallback when, over the last link_check_bars bars with link_check_min_beats such beats or
+    // more, those holding an agreeing kick fall under link_fallback_share of them; re-adoption
+    // when, over link_readopt_bars bars with link_readopt_min_beats or more, they reach
+    // link_readopt_share.
+    double link_agree_beats = 0.06;
+    int link_check_bars = 4;
+    int link_check_min_beats = 8;
+    double link_fallback_share = 0.5;
+    int link_readopt_bars = 8;
+    int link_readopt_min_beats = 16;
+    double link_readopt_share = 0.9;
 };
 
 inline constexpr double kLiveNever = -std::numeric_limits<double>::infinity();
@@ -124,6 +173,26 @@ struct LiveCommand {
     enum class Kind { downbeat, nudge, relock } kind = Kind::nudge;
     double value = 0.0; // downbeat: the time on the live clock (s); nudge: seconds.
 };
+
+// A deck's beats as live mode's grid (link/link_grid.h builds it from the packets), on the live
+// clock, before the audio delay. Trivially copyable: the analysis thread hands one over between
+// blocks.
+struct LinkGrid {
+    bool valid = false; // False: no link; live mode runs its own loop.
+    int deck = 0;
+    // Changes on a new track or a new source deck: the sections start afresh.
+    long long generation = 0;
+    double period_s = 0.0;     // As heard (the pitch applied).
+    double anchor_s = 0.0;     // A link beat on the live clock, as the packets say...
+    long long anchor_beat = 0; // ...and its number in the link's count.
+    bool downbeat_known = false;
+    long long downbeat_beat = 0; // A link beat that is a downbeat.
+};
+
+// Whether the beat is the link's: none (no grid), following it, or back on live mode's own
+// loop because the kicks heard disagree with it.
+enum class LinkStatus { none, following, disagrees };
+const char *link_status_name(LinkStatus status);
 
 // Everything the engine needs, in source seconds (the capture clock). Trivially copyable, so it
 // can be published through a seqlock.
@@ -207,10 +276,23 @@ struct LiveState {
         int key = 0;
         long long phrases_before = 0;
         bool continued = false; // Continues an earlier section's look.
+        bool operator==(const LookRecord &) const = default;
     };
     LookRecord look;
     LookRecord previous_look;
     LookRecord earlier_look;
+    // The link grid (phase 3 of docs/PLAN_FOLLOW_MODE.md); untouched while none is given.
+    LinkStatus link_status = LinkStatus::none;
+    int link_deck = 0;
+    bool link_delay_known = false;
+    double link_delay_ms = 0.0; // The kicks heard after the link's beats (median).
+    int link_fallbacks = 0;     // Times the kicks' disagreement sent live mode back to its loop.
+    int link_adoptions = 0;     // Times the link became the grid.
+    double link_status_since_s = 0.0;
+    long long link_generation =
+        -1; // The grid's generation last seen (sections afresh on a new one).
+
+    bool operator==(const LiveState &) const = default; // Tests: determinism.
 };
 
 // The beat, downbeat, phrase and section half of the live analysis, driven by kick times: the
@@ -233,11 +315,54 @@ class LiveBeat {
     // The music stopped: no tempo, no prediction, the intro; the next kicks acquire afresh.
     void on_silence(LiveState &state);
 
+    // The link grid for the frame at t_s, before its kicks (phase 3 of docs/PLAN_FOLLOW_MODE.md).
+    // An invalid grid leaves everything as it was without one. While following, the beat fields
+    // come from the link, the kicks feed runs and sections, and are judged against it (the audio
+    // delay, the fallback to the loop and the re-adoption); a new generation starts the
+    // sections afresh.
+    void set_link(LiveState &state, const LinkGrid &grid, double t_s);
+    bool following_link() const { return link_following_; }
+    // Following a link that names its downbeats: kick breaks and novelty leave the bar alone.
+    bool link_downbeat() const { return link_following_ && link_.downbeat_known; }
+    // Operator controls while following: the nudge adds to the trim, the downbeat shifts the
+    // link's bar; relock_link (after relock) adopts a valid link again.
+    void nudge_link(double seconds) { link_nudge_s_ += seconds; }
+    void set_link_downbeat(LiveState &state, double t_s);
+    void relock_link(LiveState &state, double t_s);
+
   private:
     void set_section(LiveState &state, LiveSection section, double start_s);
-    double published(double period_s) const; // Rounded to whole BPM when whole_bpm.
+    double published(double period_s) const;          // Rounded to whole BPM when whole_bpm.
+    void count_run(LiveState &state, long long beat); // Runs, downbeats and sections of a kick.
+    void link_kick(LiveState &state, double t_s);     // A kick while following.
+    void judge_link_kick(LiveState &state, double t_s);
+    void adopt_link(LiveState &state, double t_s);
+    void leave_link(LiveState &state, LinkStatus status, double t_s);
+    void apply_link(LiveState &state) const;         // The link's grid into the beat fields.
+    void start_afresh(LiveState &state, double t_s); // A new track: the sections from an intro.
 
     LiveParams params_;
+    // The link grid.
+    LinkGrid link_{};
+    bool link_valid_ = false;
+    bool link_following_ = false;
+    bool link_rejected_ = false; // The kicks disagreed with this generation's grid.
+    long long link_offset_ = 0;  // Live beat numbers minus the link's.
+    long long link_downbeat_shift_ = 0;
+    double link_nudge_s_ = 0.0;
+    double delay_s_ = 0.0;
+    bool delay_known_ = false;
+    std::array<double, 64> delay_errors_{};
+    int delay_count_ = 0;
+    int delay_next_ = 0;
+    struct LinkKick {
+        double t_s = 0.0;
+        long long beat = 0; // The link beat it is nearest.
+        bool agrees = false;
+    };
+    std::array<LinkKick, 256> link_kicks_{}; // The recent kicks, judged.
+    int link_kick_count_ = 0;
+    int link_kick_next_ = 0;
     std::vector<double> acquire_kicks_s_; // Recent kick times while acquiring.
     bool acquiring_ = true;
     int off_grid_kicks_ = 0;
@@ -263,6 +388,9 @@ class LiveAnalyser {
     // Mono samples in arrival order, any block size.
     void process(std::span<const float> samples);
     void apply(const LiveCommand &command);
+    // The link grid for the samples processed next (the analysis thread, between blocks; an
+    // invalid grid: none). Kept until replaced.
+    void set_link(const LinkGrid &grid) { link_ = grid; }
     const LiveState &state() const { return state_; }
     double frame_s() const { return frame_s_; }
 
@@ -329,6 +457,7 @@ class LiveAnalyser {
     long long novelty_count_ = 0;
     LiveBeat beat_;
     LiveState state_;
+    LinkGrid link_{};
     bool recording_ = false;
     std::vector<double> recorded_kicks_;
     std::vector<BassNote> recorded_notes_;

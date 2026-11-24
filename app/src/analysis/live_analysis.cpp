@@ -9,6 +9,7 @@ namespace psyight {
 namespace {
 
 constexpr double kResidualMinHz = 400.0;
+constexpr long long kNoBeat = std::numeric_limits<long long>::min();
 
 float sigmoid(float x) { return 1.0f / (1.0f + std::exp(-x)); }
 
@@ -32,6 +33,18 @@ const char *live_section_name(LiveSection section) {
         return "drop";
     }
     return "groove";
+}
+
+const char *link_status_name(LinkStatus status) {
+    switch (status) {
+    case LinkStatus::none:
+        return "none";
+    case LinkStatus::following:
+        return "following";
+    case LinkStatus::disagrees:
+        return "disagrees";
+    }
+    return "none";
 }
 
 Result<void> LiveAnalyser::prepare(int sample_rate_hz, const StudentModel &model,
@@ -104,13 +117,22 @@ void LiveAnalyser::reset() {
 void LiveAnalyser::apply(const LiveCommand &c) {
     switch (c.kind) {
     case LiveCommand::Kind::downbeat:
-        LiveBeat::set_downbeat(state_, c.value);
+        if (beat_.following_link()) {
+            beat_.set_link_downbeat(state_, c.value);
+        } else {
+            LiveBeat::set_downbeat(state_, c.value);
+        }
         break;
     case LiveCommand::Kind::nudge:
-        LiveBeat::nudge(state_, c.value);
+        if (beat_.following_link()) {
+            beat_.nudge_link(c.value); // Applied with the next frame's grid.
+        } else {
+            LiveBeat::nudge(state_, c.value);
+        }
         break;
     case LiveCommand::Kind::relock:
         beat_.relock(state_);
+        beat_.relock_link(state_, state_.analysed_s); // With a link: take it again.
         break;
     }
 }
@@ -241,7 +263,8 @@ void LiveAnalyser::add_beat_features() {
                 // overrode correct break downbeats (bar position 90% to 77%).
                 const bool any_break =
                     state_.last_break_beat != std::numeric_limits<long long>::min();
-                if (!any_break && novelty_count_ >= 4LL * params_.novelty_min_bars) {
+                if (!any_break && !beat_.link_downbeat() &&
+                    novelty_count_ >= 4LL * params_.novelty_min_bars) {
                     const auto best = static_cast<int>(
                         std::max_element(phase_novelty_.begin(), phase_novelty_.end()) -
                         phase_novelty_.begin());
@@ -294,6 +317,7 @@ void LiveAnalyser::decode_frame(long long j) {
     const double t_s = static_cast<double>(j) * frame_s_;
     state_.frames = j + 1;
     state_.analysed_s = t_s;
+    beat_.set_link(state_, link_, t_s); // Before this frame's kicks; nothing without a grid.
     const double alpha = 1.0 - std::exp(-frame_s_ / params_.residual_smoothing_s);
     // The timbre frame is two frames newer than the heads' (the student's lookahead); close
     // enough for a smoothed colour input.
@@ -449,8 +473,10 @@ void LiveBeat::nudge(LiveState &s, double seconds) {
 }
 
 void LiveBeat::on_silence(LiveState &s) {
-    relock(s);
-    s.tempo_known = false; // No beat to predict: the lights stop pulsing.
+    if (!link_following_) { // The link's beats go on through a silent room.
+        relock(s);
+        s.tempo_known = false; // No beat to predict: the lights stop pulsing.
+    }
     s.kick_streak = 0;
     s.riser = 0.0;
     s.section_energy = 0;
@@ -488,6 +514,19 @@ void LiveBeat::reset() {
     energy_section_ = -1;
     last_update_s_ = -1.0;
     drop_end_beat_ = 0;
+    link_ = {};
+    link_valid_ = false;
+    link_following_ = false;
+    link_rejected_ = false;
+    link_offset_ = 0;
+    link_downbeat_shift_ = 0;
+    link_nudge_s_ = 0.0;
+    delay_s_ = 0.0;
+    delay_known_ = false;
+    delay_count_ = 0;
+    delay_next_ = 0;
+    link_kick_count_ = 0;
+    link_kick_next_ = 0;
 }
 
 double LiveBeat::published(double period_s) const {
@@ -550,6 +589,13 @@ void LiveBeat::set_section(LiveState &s, LiveSection section, double start_s) {
 }
 
 void LiveBeat::on_kick(LiveState &s, double t_s) {
+    if (link_valid_) {
+        judge_link_kick(s, t_s); // May leave the link (back to the loop) or adopt it again.
+        if (link_following_) {
+            link_kick(s, t_s);
+            return;
+        }
+    }
     const double min_period = 60.0 / params_.max_bpm;
     const double max_period = 60.0 / params_.min_bpm;
 
@@ -645,8 +691,12 @@ void LiveBeat::on_kick(LiveState &s, double t_s) {
     // Once locked, the loop stays locked while kicks keep within the capture range (and runs
     // free through breakdowns); only a reacquisition unlocks it.
     s.locked = s.locked || in_lock_kicks_ >= params_.lock_kicks;
+    count_run(s, beat);
+}
 
-    const long long step = beat - s.last_kick_beat;
+void LiveBeat::count_run(LiveState &s, long long beat) {
+    // No kick yet (only on the link, which needs no acquisition): a new streak.
+    const long long step = s.last_kick_beat == kNoBeat ? 0 : beat - s.last_kick_beat;
     const bool bridged = params_.run_bridges_a_beat && step == 2 && s.kick_streak >= 2;
     if (step == 1 || bridged) {
         ++s.kick_streak;
@@ -657,10 +707,11 @@ void LiveBeat::on_kick(LiveState &s, double t_s) {
     s.last_kick_beat = beat;
     if (s.kick_streak == params_.run_kicks) { // A run that started at the streak's first kick.
         const long long start = s.streak_start_beat;
-        const long long gap = start - s.last_run_beat;
+        // No run yet (only on the link, or after a new track on it): no gap, so no drop.
+        const long long gap = s.last_run_beat == kNoBeat ? 0 : start - s.last_run_beat;
         const double start_s = time_of(s, start);
-        if (gap >= 4) {
-            s.downbeat_beat = start; // The kick returns after a bar or more: a downbeat.
+        if (gap >= 4 && !link_downbeat()) { // The link's bar wins while it is followed.
+            s.downbeat_beat = start;        // The kick returns after a bar or more: a downbeat.
             s.last_break_beat = start;
             s.downbeat_from_novelty = false;
         }
@@ -767,6 +818,228 @@ void LiveBeat::update(LiveState &s, double t_s) {
     }
     energy_section_ = s.section_count;
     energy_phrase_ = phrase;
+}
+
+void LiveBeat::set_link(LiveState &s, const LinkGrid &grid, double t_s) {
+    if (!grid.valid || grid.period_s <= 0.0) {
+        if (link_valid_) { // The grid went away (the deck stopped): back to the loop.
+            link_valid_ = false;
+            if (link_following_) {
+                leave_link(s, LinkStatus::none, t_s);
+            } else {
+                s.link_status = LinkStatus::none;
+                s.link_status_since_s = t_s;
+            }
+        }
+        return;
+    }
+    const bool was_valid = link_valid_;
+    link_valid_ = true;
+    link_ = grid;
+    s.link_deck = grid.deck;
+    if (grid.generation != s.link_generation) {
+        // A new track or source deck (the first grid only joins whatever is playing).
+        const bool first = s.link_generation < 0;
+        s.link_generation = grid.generation;
+        link_rejected_ = false;
+        link_kick_count_ = 0;
+        link_kick_next_ = 0;
+        link_downbeat_shift_ = 0;
+        if (!first) {
+            start_afresh(s, t_s);
+        }
+        adopt_link(s, t_s);
+    } else if (!was_valid && !link_rejected_) {
+        adopt_link(s, t_s); // The same track again (paused and played).
+    } else if (!was_valid) {
+        s.link_status = LinkStatus::disagrees; // Still this generation's rejected grid.
+        s.link_status_since_s = t_s;
+    }
+    if (link_following_) {
+        apply_link(s);
+    }
+}
+
+void LiveBeat::relock_link(LiveState &s, double t_s) {
+    if (link_valid_) {
+        link_kick_count_ = 0;
+        link_kick_next_ = 0;
+        adopt_link(s, t_s);
+    }
+}
+
+void LiveBeat::set_link_downbeat(LiveState &s, double t_s) {
+    if (!link_downbeat()) {
+        set_downbeat(s, t_s);
+        return;
+    }
+    const long long beat = std::llround(position(s, t_s));
+    const long long base = link_.downbeat_beat + link_offset_;
+    link_downbeat_shift_ = ((beat - base) % 4 + 4) % 4;
+    apply_link(s);
+}
+
+void LiveBeat::adopt_link(LiveState &s, double t_s) {
+    // The link's beats take the live numbers nearest them, so runs continue across the change.
+    const double anchor_s = link_.anchor_s + delay_s_ + 1e-3 * params_.link_trim_ms + link_nudge_s_;
+    const double link_beat =
+        static_cast<double>(link_.anchor_beat) + (t_s - anchor_s) / link_.period_s;
+    if (s.tempo_known) {
+        link_offset_ = std::llround(position(s, t_s) - link_beat);
+    } else {
+        link_offset_ = 0; // No numbering to continue.
+        s.last_kick_beat = kNoBeat;
+        s.last_run_beat = kNoBeat;
+        s.kick_streak = 0;
+    }
+    link_following_ = true;
+    link_rejected_ = false;
+    ++s.link_adoptions;
+    s.link_status = LinkStatus::following;
+    s.link_status_since_s = t_s;
+    apply_link(s);
+}
+
+void LiveBeat::leave_link(LiveState &s, LinkStatus status, double t_s) {
+    link_following_ = false;
+    if (status == LinkStatus::disagrees) {
+        link_rejected_ = true;
+        ++s.link_fallbacks;
+        // A wrong delay is one cause of disagreement (an intro's kick sounding later than the
+        // groove's): measure it again from the next kicks.
+        delay_known_ = false;
+        delay_count_ = 0;
+    }
+    s.link_status = status;
+    s.link_status_since_s = t_s;
+    // Back to the loop as a reacquisition: the link's last grid runs free until the loop has
+    // measured the tempo.
+    acquiring_ = true;
+    s.locked = false;
+    acquire_kicks_s_.clear();
+    off_grid_kicks_ = 0;
+    in_lock_kicks_ = 0;
+    loop_period_s_ = s.period_s;
+}
+
+void LiveBeat::apply_link(LiveState &s) const {
+    s.tempo_known = true;
+    s.locked = true;
+    s.period_s = link_.period_s;
+    s.anchor_s = link_.anchor_s + delay_s_ + 1e-3 * params_.link_trim_ms + link_nudge_s_;
+    s.anchor_beat = link_.anchor_beat + link_offset_;
+    if (link_.downbeat_known) {
+        s.downbeat_beat = link_.downbeat_beat + link_offset_ + link_downbeat_shift_;
+        s.downbeat_from_novelty = false;
+    }
+    s.link_delay_known = delay_known_;
+    s.link_delay_ms = 1e3 * delay_s_;
+}
+
+void LiveBeat::start_afresh(LiveState &s, double t_s) {
+    s.kick_streak = 0;
+    s.riser = 0.0;
+    s.section_energy = 0;
+    s.last_kick_beat = kNoBeat;
+    s.last_run_beat = kNoBeat; // The next run is a groove, not a drop over the change.
+    if (s.section != LiveSection::intro) {
+        set_section(s, LiveSection::intro, t_s);
+    }
+}
+
+void LiveBeat::link_kick(LiveState &s, double t_s) {
+    const double position_beats = position(s, t_s);
+    const long long beat = std::llround(position_beats);
+    const double error_s = (position_beats - static_cast<double>(beat)) * s.period_s;
+    if (std::abs(error_s) > params_.capture_beats * s.period_s || beat == s.last_kick_beat) {
+        return; // Off the beat, or a second detection on one.
+    }
+    s.last_error_ms = 1e3 * error_s;
+    count_run(s, beat);
+}
+
+void LiveBeat::judge_link_kick(LiveState &s, double t_s) {
+    const double period = link_.period_s;
+    const double raw = (t_s - link_.anchor_s) / period; // Link beats, before the delay.
+    const double error_s = (raw - std::round(raw)) * period;
+    bool agrees = false;
+    const int window =
+        std::clamp(delay_known_ ? params_.link_delay_window : params_.link_delay_kicks, 1,
+                   static_cast<int>(delay_errors_.size()));
+    if (!delay_known_) {
+        agrees = std::abs(error_s) <= 1e-3 * params_.link_max_delay_ms;
+    } else {
+        agrees = std::abs(error_s - delay_s_) <= params_.link_agree_beats * period;
+    }
+    if (agrees) {
+        delay_errors_[static_cast<size_t>(delay_next_)] = error_s;
+        delay_next_ = (delay_next_ + 1) % static_cast<int>(delay_errors_.size());
+        delay_count_ = std::min(delay_count_ + 1, window);
+        if (delay_count_ >= window) {
+            std::array<double, 64> recent{};
+            for (int i = 0; i < delay_count_; ++i) {
+                const int at = (delay_next_ - 1 - i + 2 * static_cast<int>(delay_errors_.size())) %
+                               static_cast<int>(delay_errors_.size());
+                recent[static_cast<size_t>(i)] = delay_errors_[static_cast<size_t>(at)];
+            }
+            const auto mid = recent.begin() + delay_count_ / 2;
+            std::nth_element(recent.begin(), mid, recent.begin() + delay_count_);
+            delay_s_ = *mid;
+            if (!delay_known_) {
+                // Judged afresh against the delay: the agreement so far used the wide window.
+                link_kick_count_ = 0;
+                link_kick_next_ = 0;
+            }
+            delay_known_ = true;
+        }
+    }
+    LinkKick &k = link_kicks_[static_cast<size_t>(link_kick_next_)];
+    k.t_s = t_s;
+    k.beat = link_.anchor_beat + std::llround((t_s - link_.anchor_s - delay_s_) / period);
+    k.agrees = agrees;
+    link_kick_next_ = (link_kick_next_ + 1) % static_cast<int>(link_kicks_.size());
+    link_kick_count_ = std::min(link_kick_count_ + 1, static_cast<int>(link_kicks_.size()));
+
+    // Over the last `bars` bars, by link beat (a beat holding several kicks, a roll or a fill,
+    // counts once): -1 for under `min_beats` beats with a kick, else whether the beats holding
+    // an agreeing kick reach `share` of them.
+    const auto judged = [&](int bars, int min_beats, double share) {
+        const double from_s = t_s - 4.0 * bars * period;
+        int beats = 0, agreeing = 0;
+        long long last_beat = kNoBeat, last_agreeing = kNoBeat;
+        for (int i = 0; i < link_kick_count_; ++i) {
+            const int at = (link_kick_next_ - 1 - i + 2 * static_cast<int>(link_kicks_.size())) %
+                           static_cast<int>(link_kicks_.size());
+            const LinkKick &kick = link_kicks_[static_cast<size_t>(at)];
+            if (kick.t_s < from_s) {
+                break;
+            }
+            if (kick.beat != last_beat) { // Newest first: beats only fall.
+                ++beats;
+                last_beat = kick.beat;
+            }
+            if (kick.agrees && kick.beat != last_agreeing) {
+                ++agreeing;
+                last_agreeing = kick.beat;
+            }
+        }
+        if (beats < min_beats) {
+            return -1;
+        }
+        return agreeing >= share * beats ? 1 : 0;
+    };
+    if (link_following_) {
+        if (judged(params_.link_check_bars, params_.link_check_min_beats,
+                   params_.link_fallback_share) == 0) {
+            leave_link(s, LinkStatus::disagrees, t_s);
+        }
+    } else if (link_rejected_ && delay_known_ &&
+               judged(params_.link_readopt_bars, params_.link_readopt_min_beats,
+                      params_.link_readopt_share) == 1) {
+        adopt_link(s, t_s);
+    }
+    s.link_delay_known = delay_known_;
+    s.link_delay_ms = 1e3 * delay_s_;
 }
 
 } // namespace psyight

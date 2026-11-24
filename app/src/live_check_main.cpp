@@ -24,6 +24,18 @@
 // their build's highest. --commit-bars <n> and --resume override the project's
 // live_breakdown_commit_bars and live_resume (Batch E candidates). Works with --set (DJ sets).
 // Local tracks only.
+//
+// The link (docs/PLAN_FOLLOW_MODE.md, phase 3): --link <log> replays a packet log beside the
+// audio (the clock pairs from --link-clock, by default the recording's <name>.clock.csv), the
+// source deck --link-deck (1) giving live mode its grid; --link-ideal synthesises the log a
+// CDJ-3000 on deck 1 would send for the labelled grid (--link-bpm-scale, --link-phase-beats and
+// --link-delay-ms make it wrong or late, --link-drift-ppm sets the clocks' drift, 20 by default;
+// --link-fallback-share overrides LiveParams::link_fallback_share;
+// --write-link <prefix> keeps <prefix>.jsonl and <prefix>.clock.csv). An ideal link is a ceiling,
+// not the field figure. --score-sections scores the live sections against the labelled ones
+// (score_sections: boundaries within a bar, bars agreeing). --clock-check <csv> [<until s>] fits
+// the clock bridge to a recording's clock file (up to a live time) and exits. Without these flags
+// the output is as before.
 
 #include "analysis/live_analysis.h"
 #include "analysis/scoring.h"
@@ -36,17 +48,25 @@
 #include "engine/variations.h"
 #include "io/labels.h"
 #include "io/project.h"
+#include "io/section_marks.h"
 #include "io/stems.h"
+#include "link/decks.h"
+#include "link/link_grid.h"
+#include "link/packet.h"
+#include "link/prodjlink.h"
 #include "ml/student.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cwchar>
 #include <filesystem>
+#include <fstream>
 #include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -331,6 +351,282 @@ int show_timeline(const std::vector<LiveState> &states, const std::filesystem::p
         print_live_figures(figures);
     }
     return 0;
+}
+
+// --- The link (phase 3 of docs/PLAN_FOLLOW_MODE.md) ---
+
+struct ClockPair {
+    long long live_samples = 0;
+    std::int64_t steady_ns = 0;
+};
+
+// A live recording's clock file: live_clock_samples,steady_clock_ns,utc after a header.
+Result<std::vector<ClockPair>> read_clock(const std::filesystem::path &path) {
+    std::ifstream in(path);
+    if (!in) {
+        return Error{"cannot read the clock file " + path_to_utf8(path)};
+    }
+    std::vector<ClockPair> pairs;
+    std::string line;
+    std::getline(in, line); // The header.
+    while (std::getline(in, line)) {
+        ClockPair p;
+        long long steady = 0;
+        if (sscanf_s(line.c_str(), "%lld,%lld", &p.live_samples, &steady) == 2) {
+            p.steady_ns = steady;
+            pairs.push_back(p);
+        }
+    }
+    if (pairs.empty()) {
+        return Error{"no clock pairs in " + path_to_utf8(path)};
+    }
+    return pairs;
+}
+
+// The steady clock at a live time, interpolated between the pairs (extrapolated at 1 s per s
+// beyond them): when a packet stamped then had arrived, for the replay.
+std::int64_t steady_at(const std::vector<ClockPair> &pairs, double live_s, int sr) {
+    const double samples = live_s * sr;
+    if (pairs.size() < 2) {
+        return pairs[0].steady_ns +
+               std::llround((samples - static_cast<double>(pairs[0].live_samples)) / sr * 1e9);
+    }
+    size_t i = 1;
+    while (i + 1 < pairs.size() && static_cast<double>(pairs[i].live_samples) < samples) {
+        ++i;
+    }
+    const ClockPair &a = pairs[i - 1];
+    const ClockPair &b = pairs[i];
+    const double span = static_cast<double>(b.live_samples - a.live_samples);
+    const double f = span > 0.0 ? (samples - static_cast<double>(a.live_samples)) / span : 0.0;
+    return a.steady_ns + std::llround(f * static_cast<double>(b.steady_ns - a.steady_ns));
+}
+
+// --link-ideal: the packets a CDJ-3000 on deck 1 would send for the labelled track, playing
+// from 0 s at 0% pitch: a beat packet on every beat of the labelled grid (the BPM scaled by
+// bpm_scale and the beats moved by phase_beats, to make it wrong), absolute positions every
+// 30 ms, keep-alives every 1.5 s; each packet delay_ms before the room hears it. The steady clock
+// runs drift_ppm slow against the capture clock from an arbitrary origin, and the clock pairs (one
+// a second) are up to 10 ms late, as a WASAPI packet makes them (seeded, so runs repeat).
+struct IdealLink {
+    double bpm_scale = 1.0;
+    double phase_beats = 0.0;
+    double delay_ms = 0.0;
+    double drift_ppm = 20.0;
+};
+
+void synthesise_link(const LabelGrid &grid, double duration_s, int sr, const IdealLink &o,
+                     std::vector<LinkPacket> &packets, std::vector<ClockPair> &pairs) {
+    constexpr std::int64_t kOrigin = 10'000'000'000'000;
+    const auto steady = [&](double live_s) {
+        return kOrigin + std::llround(live_s * 1e9 / (1.0 + 1e-6 * o.drift_ppm));
+    };
+    std::mt19937 rng(1);
+    std::uniform_real_distribution<double> late(0.0, 0.010);
+    pairs.clear();
+    for (double t = 0.0; t <= duration_s + 1.0; t += 1.0) {
+        pairs.push_back({std::llround(std::max(0.0, t - late(rng)) * sr), steady(t)});
+    }
+    const auto packet = [&](double heard_s, int port, std::vector<std::uint8_t> bytes) {
+        LinkPacket p;
+        p.t_ns = steady(heard_s - 1e-3 * o.delay_ms);
+        p.port = port;
+        p.src = "169.254.0.1";
+        p.bytes = std::move(bytes);
+        return p;
+    };
+    packets.clear();
+    const double bpm = grid.bpm * o.bpm_scale;
+    const double period_s = 60.0 / bpm;
+    const double first_s = first_downbeat_in_audio_s(grid) + o.phase_beats * 60.0 / grid.bpm;
+    const auto first_k = static_cast<long long>(std::ceil(-first_s / period_s));
+    const auto beat_ms = static_cast<std::uint32_t>(std::lround(1e3 * period_s));
+    for (long long k = first_k; first_s + static_cast<double>(k) * period_s < duration_s; ++k) {
+        const int in_bar = static_cast<int>(((k % 4) + 4) % 4) + 1;
+        const prodjlink::Beat beat{"CDJ-3000",
+                                   1,
+                                   bpm,
+                                   0.0,
+                                   in_bar,
+                                   beat_ms,
+                                   beat_ms * static_cast<std::uint32_t>(5 - in_bar)};
+        packets.push_back(packet(first_s + static_cast<double>(k) * period_s, prodjlink::kBeatPort,
+                                 prodjlink::encode(beat)));
+    }
+    const double length_s = std::round(duration_s);
+    for (long long i = 0; 0.03 * static_cast<double>(i) < duration_s; ++i) {
+        const double t = 0.03 * static_cast<double>(i);
+        const prodjlink::Position position{"CDJ-3000", 1, length_s, 1e3 * t, 0.0, bpm};
+        packets.push_back(packet(t, prodjlink::kBeatPort, prodjlink::encode(position)));
+    }
+    for (long long i = 0; 1.5 * static_cast<double>(i) < duration_s; ++i) {
+        const prodjlink::KeepAlive keep{"CDJ-3000", 1, {169, 254, 0, 1}};
+        packets.push_back(packet(1.5 * static_cast<double>(i), prodjlink::kAnnouncePort,
+                                 prodjlink::encode(keep)));
+    }
+    std::stable_sort(packets.begin(), packets.end(),
+                     [](const LinkPacket &a, const LinkPacket &b) { return a.t_ns < b.t_ns; });
+}
+
+// The link fed beside the audio, block by block, as the analysis thread would: the clock pairs
+// counted so far into the bridge, the packets arrived by the block's end into the decks, the
+// source deck through the tracker, the grid to the analyser.
+struct LinkFeed {
+    std::vector<LinkPacket> packets;
+    std::vector<ClockPair> pairs;
+    int deck = 1;
+    int sr = 48000;
+    DeckSet decks;
+    ClockBridge bridge;
+    LinkGridTracker tracker;
+    size_t next_packet = 0;
+    size_t next_pair = 0;
+
+    void prepare(int sample_rate_hz) {
+        sr = sample_rate_hz;
+        bridge.prepare(sr);
+        tracker.prepare();
+    }
+    LinkGrid before_block(size_t end_sample) {
+        while (next_pair < pairs.size() &&
+               pairs[next_pair].live_samples <= static_cast<long long>(end_sample)) {
+            bridge.add(pairs[next_pair].live_samples, pairs[next_pair].steady_ns);
+            ++next_pair;
+        }
+        const std::int64_t now_ns = steady_at(pairs, static_cast<double>(end_sample) / sr, sr);
+        while (next_packet < packets.size() && packets[next_packet].t_ns <= now_ns) {
+            decks.apply(packets[next_packet]);
+            ++next_packet;
+        }
+        decks.expire(now_ns);
+        tracker.update(*decks.deck(deck), now_ns);
+        return tracker.grid(bridge, now_ns);
+    }
+};
+
+// --clock-check: the bridge on a recording's clock file, causally: each pair predicted from the
+// pairs before it (the bridge extrapolates up to a second), then the whole file's rate; pairs
+// after until_s (live clock) are left out.
+int clock_check(const std::filesystem::path &path, double until_s) {
+    Result<std::vector<ClockPair>> pairs = read_clock(path);
+    if (!pairs) {
+        std::fprintf(stderr, "%s\n", pairs.error().message.c_str());
+        return 1;
+    }
+    constexpr int kSr = 48000;
+    std::erase_if(pairs.value(), [&](const ClockPair &p) {
+        return static_cast<double>(p.live_samples) / kSr > until_s;
+    });
+    if (pairs.value().empty()) {
+        return 1;
+    }
+    ClockBridge bridge;
+    bridge.prepare(kSr);
+    std::vector<double> errors_ms;
+    for (const ClockPair &p : pairs.value()) {
+        if (bridge.pairs() >= 10) {
+            errors_ms.push_back(std::abs(
+                1e3 * (bridge.live_s(p.steady_ns) - static_cast<double>(p.live_samples) / kSr)));
+        }
+        bridge.add(p.live_samples, p.steady_ns);
+    }
+    const ClockPair &a = pairs.value().front();
+    const ClockPair &b = pairs.value().back();
+    const double steady_s = static_cast<double>(b.steady_ns - a.steady_ns) * 1e-9;
+    const double whole_ppm =
+        1e6 * (static_cast<double>(b.live_samples - a.live_samples) / kSr / steady_s - 1.0);
+    std::printf("%s: %zu pairs over %.0f s (at %d Hz); the capture clock against the steady one "
+                "over the whole file %+.1f ppm, the bridge's last fit %+.1f ppm, residual RMS "
+                "%.2f ms\n",
+                path_to_utf8(path.filename()).c_str(), pairs.value().size(), steady_s, kSr,
+                whole_ppm, 1e6 * (bridge.rate() - 1.0), bridge.residual_rms_ms());
+    std::printf("  each pair predicted from those before it (%zu): |error| median %.2f ms, p95 "
+                "%.2f ms, max %.2f ms\n",
+                errors_ms.size(), percentile(errors_ms, 0.5), percentile(errors_ms, 0.95),
+                percentile(errors_ms, 1.0));
+    return 0;
+}
+
+// The link's effect on the live run: when the grid came, the delay measured, the status changes.
+void print_link(const LiveAnalyser &live, const LinkFeed &feed, const std::string &source) {
+    const std::vector<LiveState> &states = live.recorded_states();
+    double first_s = -1.0, delay_at_s = -1.0;
+    std::string changes;
+    int shown = 0;
+    LinkStatus status = LinkStatus::none;
+    long long generation = -1;
+    int generations = 0;
+    for (const LiveState &s : states) {
+        if (first_s < 0.0 && s.link_status == LinkStatus::following) {
+            first_s = s.analysed_s;
+        }
+        if (delay_at_s < 0.0 && s.link_delay_known) {
+            delay_at_s = s.analysed_s;
+        }
+        if (s.link_generation != generation) {
+            generation = s.link_generation;
+            generations += generation >= 0 ? 1 : 0;
+        }
+        if (s.link_status != status) {
+            status = s.link_status;
+            if (shown++ < 12) {
+                char text[48];
+                std::snprintf(text, sizeof(text), " %s@%.1f", link_status_name(status),
+                              s.analysed_s);
+                changes += text;
+            }
+        }
+    }
+    const LiveState &end = live.state();
+    std::printf("  link: %s, deck %d, %zu packets; clock bridge %d pairs, %+.1f ppm, residual "
+                "RMS %.2f ms\n",
+                source.c_str(), feed.deck, feed.packets.size(), feed.bridge.pairs(),
+                1e6 * (feed.bridge.rate() - 1.0), feed.bridge.residual_rms_ms());
+    std::printf(
+        "  link grid: first followed at %.2f s, first kick at %.2f s; delay %s %.1f ms (known at "
+        "%.1f s); fallbacks %d, adoptions %d, generations %d; status changes:%s%s\n",
+        first_s, live.recorded_kicks().empty() ? -1.0 : live.recorded_kicks().front(),
+        end.link_delay_known ? "measured" : "not measured", end.link_delay_ms, delay_at_s,
+        end.link_fallbacks, end.link_adoptions, generations,
+        changes.empty() ? " none" : changes.c_str(), shown > 12 ? " ..." : "");
+}
+
+// --score-sections: the live sections as labels (in hindsight: each declared section from its
+// start, replacing any declared before it that start later), scored against the labelled ones.
+std::vector<SectionLabel> live_section_labels(const std::vector<LiveState> &states) {
+    std::vector<SectionLabel> out{{0.0, "intro", "", ""}};
+    int count = 0;
+    for (const LiveState &s : states) {
+        if (s.section_count == count) {
+            continue;
+        }
+        count = s.section_count;
+        const double start = std::max(0.0, s.section_start_s);
+        while (!out.empty() && out.back().start_s >= start - 1e-9) {
+            out.pop_back();
+        }
+        out.push_back({start, live_section_name(s.section), "", ""});
+    }
+    if (out.front().start_s > 0.0) {
+        out.insert(out.begin(), SectionLabel{0.0, "intro", "", ""});
+    }
+    return out;
+}
+
+void print_section_score(const Labels &labels, const LiveAnalyser &live, double duration_s,
+                         const std::filesystem::path &audio_path) {
+    if (labels.sections.empty()) {
+        std::printf("  sections vs labels: none labelled\n");
+        return;
+    }
+    const SectionScore s = score_sections(
+        labels.sections, live_section_labels(live.recorded_states()), labels.grid, duration_s);
+    std::printf("  sections vs labels (%s, %s): boundaries within a bar %d labelled, %d live, %d "
+                "matched: P %.3f, R %.3f, F %.3f; bars agreeing %d of %d (%.1f%%)\n",
+                labels.sections_done ? "done" : "not done",
+                held_out_track(path_to_utf8(audio_path.filename())) ? "held out" : "tune",
+                s.labelled_boundaries, s.detected_boundaries, s.matched, s.precision(), s.recall(),
+                s.f1(), s.bars_agreeing, s.bars, 100.0 * s.bar_accuracy());
 }
 
 void print_live_sections(const LiveAnalyser &live) {
@@ -625,8 +921,38 @@ int wmain(int argc, wchar_t **argv) {
     double gain_db = 0.0; // Applied to the live input only (a mixer's master level knob).
     int block = 480;
     double trace_from_s = -1.0, trace_to_s = -1.0;
+    std::filesystem::path link_log, link_clock, write_link;
+    bool link_ideal = false;
+    bool score_against_labels = false;
+    int link_deck = 1;
+    IdealLink ideal;
+    LiveParams live_params;
     for (int i = 1; i < argc; ++i) {
-        if (std::wcscmp(argv[i], L"--block") == 0 && i + 1 < argc) {
+        if (std::wcscmp(argv[i], L"--clock-check") == 0 && i + 1 < argc) {
+            return clock_check(argv[i + 1], i + 2 < argc ? _wtof(argv[i + 2]) : 1e12);
+        } else if (std::wcscmp(argv[i], L"--link") == 0 && i + 1 < argc) {
+            link_log = argv[++i];
+        } else if (std::wcscmp(argv[i], L"--link-clock") == 0 && i + 1 < argc) {
+            link_clock = argv[++i];
+        } else if (std::wcscmp(argv[i], L"--link-deck") == 0 && i + 1 < argc) {
+            link_deck = std::clamp(_wtoi(argv[++i]), 1, kMaxDecks);
+        } else if (std::wcscmp(argv[i], L"--link-ideal") == 0) {
+            link_ideal = true;
+        } else if (std::wcscmp(argv[i], L"--link-bpm-scale") == 0 && i + 1 < argc) {
+            ideal.bpm_scale = _wtof(argv[++i]);
+        } else if (std::wcscmp(argv[i], L"--link-phase-beats") == 0 && i + 1 < argc) {
+            ideal.phase_beats = _wtof(argv[++i]);
+        } else if (std::wcscmp(argv[i], L"--link-delay-ms") == 0 && i + 1 < argc) {
+            ideal.delay_ms = _wtof(argv[++i]);
+        } else if (std::wcscmp(argv[i], L"--link-drift-ppm") == 0 && i + 1 < argc) {
+            ideal.drift_ppm = _wtof(argv[++i]);
+        } else if (std::wcscmp(argv[i], L"--write-link") == 0 && i + 1 < argc) {
+            write_link = argv[++i];
+        } else if (std::wcscmp(argv[i], L"--link-fallback-share") == 0 && i + 1 < argc) {
+            live_params.link_fallback_share = _wtof(argv[++i]);
+        } else if (std::wcscmp(argv[i], L"--score-sections") == 0) {
+            score_against_labels = true;
+        } else if (std::wcscmp(argv[i], L"--block") == 0 && i + 1 < argc) {
             block = std::max(1, _wtoi(argv[++i]));
         } else if (std::wcscmp(argv[i], L"--trace") == 0 && i + 2 < argc) {
             trace_from_s = _wtof(argv[++i]);
@@ -653,7 +979,11 @@ int wmain(int argc, wchar_t **argv) {
         std::fprintf(stderr, "usage: psyight_live_check <audio> [--block <samples>] "
                              "[--student <weights>] [--trace <from s> <to s>] [--show "
                              "<project> [--dwell] [--commit-bars <n>] [--resume]] [--set] "
-                             "[--gain-db <dB>]\n");
+                             "[--gain-db <dB>] [--score-sections] [--link <log> [--link-clock "
+                             "<csv>] | --link-ideal [--link-bpm-scale <k>] [--link-phase-beats "
+                             "<x>] [--link-delay-ms <ms>] [--link-drift-ppm <ppm>] [--write-link "
+                             "<prefix>]] [--link-deck <n>] [--link-fallback-share <x>]\n"
+                             "       psyight_live_check --clock-check <clock.csv> [<until s>]\n");
         return 2;
     }
     const Result<StudentModel> model = load_student(weights);
@@ -694,8 +1024,60 @@ int wmain(int argc, wchar_t **argv) {
         }
     }
 
+    // The link: a packet log with its recording's clock, or the ideal one from the labels.
+    std::optional<LinkFeed> feed;
+    std::string link_source;
+    if (link_ideal || !link_log.empty()) {
+        feed.emplace();
+        feed->prepare(sr);
+        feed->deck = link_deck;
+        if (link_ideal) {
+            if (!labelled || labels.grid.bpm <= 0.0) {
+                std::fprintf(stderr, "--link-ideal needs the track's labelled grid\n");
+                return 1;
+            }
+            synthesise_link(labels.grid, static_cast<double>(mono.size()) / sr, sr, ideal,
+                            feed->packets, feed->pairs);
+            char text[160];
+            std::snprintf(text, sizeof(text),
+                          "ideal from the labelled grid (BPM x%.4f, %+.2f beat, %.0f ms ahead, "
+                          "clock %+.0f ppm)",
+                          ideal.bpm_scale, ideal.phase_beats, ideal.delay_ms, ideal.drift_ppm);
+            link_source = text;
+            if (!write_link.empty()) {
+                std::ofstream log(std::filesystem::path(write_link).concat(".jsonl"),
+                                  std::ios::binary);
+                for (const LinkPacket &p : feed->packets) {
+                    log << link_packet_line(p);
+                }
+                std::ofstream clock(std::filesystem::path(write_link).concat(".clock.csv"),
+                                    std::ios::binary);
+                clock << "live_clock_samples,steady_clock_ns,utc\n";
+                for (const ClockPair &p : feed->pairs) {
+                    clock << p.live_samples << ',' << p.steady_ns << ",\n";
+                }
+            }
+        } else {
+            Result<std::vector<LinkPacket>> packets = read_link_log(link_log);
+            if (link_clock.empty()) {
+                link_clock = audio_path;
+                link_clock.replace_extension(".clock.csv"); // As live input records it.
+            }
+            Result<std::vector<ClockPair>> pairs = read_clock(link_clock);
+            if (!packets || !pairs) {
+                std::fprintf(stderr, "%s\n",
+                             (!packets ? packets.error() : pairs.error()).message.c_str());
+                return 1;
+            }
+            feed->packets = std::move(packets.value());
+            feed->pairs = std::move(pairs.value());
+            link_source = "log " + path_to_utf8(link_log.filename()) + " with " +
+                          path_to_utf8(link_clock.filename());
+        }
+    }
+
     LiveAnalyser live;
-    if (Result<void> r = live.prepare(sr, model.value()); !r) {
+    if (Result<void> r = live.prepare(sr, model.value(), live_params); !r) {
         std::fprintf(stderr, "%s\n", r.error().message.c_str());
         return 1;
     }
@@ -703,6 +1085,9 @@ int wmain(int argc, wchar_t **argv) {
     std::vector<double> block_us;
     for (size_t at = 0; at < mono.size(); at += static_cast<size_t>(block)) {
         const size_t n = std::min(static_cast<size_t>(block), mono.size() - at);
+        if (feed) {
+            live.set_link(feed->before_block(at + n));
+        }
         const auto start = std::chrono::steady_clock::now();
         live.process(std::span(mono).subspan(at, n));
         block_us.push_back(
@@ -733,6 +1118,9 @@ int wmain(int argc, wchar_t **argv) {
                 "hop)\n",
                 1e3 * (live.state().latency_s - 2.0 * live.frame_s()), 1e3 * live.state().latency_s,
                 1e3 * live.frame_s());
+    if (feed) {
+        print_link(live, *feed, link_source);
+    }
 
     // --trace a b: the beat state at every kick between a and b seconds.
     long long kicks_seen = 0;
@@ -855,6 +1243,9 @@ int wmain(int argc, wchar_t **argv) {
     }
     std::printf("\n  live sections:");
     print_live_sections(live);
+    if (score_against_labels && labelled) {
+        print_section_score(labels, live, duration_s, audio_path);
+    }
     if (!project_path.empty()) {
         return show_timeline(live.recorded_states(), project_path, trace_from_s, trace_to_s,
                              duration_s, dwell, commit_bars, resume);
