@@ -1,0 +1,13 @@
+(version 1)
+
+# The ESP32 DevKit (U2) courtyard covers the whole DevKit outline, so tall parts
+# cannot be placed under it. These low THT parts are allowed there on purpose
+# (owner's choice; the DevKit underside sits ~11 mm above the board):
+#   U1 PDIP-20 (~5 mm seated, no IC socket), R1-R4 / R21-R24 0805 SMD resistors,
+#   D2 SS14 SMA (~2.3 mm), C5 0805 capacitor.
+# Any other part overlapping U2 still fails DRC.
+
+(rule "Low SMD parts allowed under ESP32 DevKit"
+	(constraint courtyard_clearance (min -100mm))
+	(condition "(A.Reference == 'U2' && (B.Reference == 'U1' || B.Reference == 'R1' || B.Reference == 'R2' || B.Reference == 'R3' || B.Reference == 'R4' || B.Reference == 'R21' || B.Reference == 'R22' || B.Reference == 'R23' || B.Reference == 'R24' || B.Reference == 'C5' || B.Reference == 'D2')) || (B.Reference == 'U2' && (A.Reference == 'U1' || A.Reference == 'R1' || A.Reference == 'R2' || A.Reference == 'R3' || A.Reference == 'R4' || A.Reference == 'R21' || A.Reference == 'R22' || A.Reference == 'R23' || A.Reference == 'R24' || A.Reference == 'C5' || A.Reference == 'D2'))")
+	(severity ignore))
