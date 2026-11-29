@@ -49,6 +49,10 @@ class LiveInput {
     // One thread (the GUI): an operator command, applied by the analysis thread within 2 ms.
     // Const: the queue is an input channel, not state the caller observes.
     void command(const LiveCommand &c) const { commands_.try_push(c); }
+    // One thread (follow mode's listener): the link grid for the analysis (link/link_grid.h),
+    // taken by the analysis thread before each block it analyses; an invalid grid (the default,
+    // and follow mode off) leaves live mode on its own loop. Const, as command().
+    void set_link(const LinkGrid &grid) const { link_.store(grid); }
     std::uint32_t state_version() const { return state_.version(); }
     // The live clock: samples captured, extrapolated to now.
     SampleIndex now() const {
@@ -82,6 +86,7 @@ class LiveInput {
     LiveAnalyser analyser_;
     Seqlock<LiveState> state_;
     mutable SpscQueue<LiveCommand> commands_{64};
+    mutable Seqlock<LinkGrid> link_;     // Invalid until follow mode gives a grid.
     std::atomic<SampleIndex> filled_{0}; // Silence analysed for gaps without samples.
     std::atomic<double> delay_ms_{0.0};
     std::atomic<double> load_{0.0};
