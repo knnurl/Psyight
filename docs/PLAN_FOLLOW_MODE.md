@@ -104,6 +104,18 @@ PRO DJ LINK Bridge on the laptop, same booth. `python tools/python/djlink_log.py
 - Not received: time packets (type 254, the playheads), on 60001 or 60002, on any address (wildcard, the wired address, loopback). In TCNet a node opts in before the master sends to it, and the Bridge's manual says some information needs a licensed application [Verify which]. So the playheads, totals and the data requests (waveform, beat grid, cues) need Psyight to send an opt-in to the Bridge on this laptop: the first time Psyight would send anything. The owner's decision.
 - What this gives already, passively: a new track on any deck the moment it loads (the track ID), play, pause, cue and loop states, and which player each layer is, every 107 ms. With the Pro DJ Link beats, case C gets its new-track reset without positions.
 
+## Opting in to the Bridge (2026-11-29)
+
+The owner approved Psyight sending to the Bridge on this laptop (never to the booth network). `python tools/python/tcnet_probe.py --bridge 169.254.192.157 --seconds 90`: an opt-in once a second to the Bridge's own address as a slave node "PSYIGHT", then requests to the Bridge's listener port (from its opt-in, 65294 here) for each loaded layer (`data/djlink/tcnet-probe-20261129-173043.jsonl`, not in the repo).
+
+- Answered within a second: time packets (type 254, 154 bytes) on 60001, about 62 a second. Layer playheads in ms at 24 (4 bytes each, little end): layer 2 advanced 241,314 to 329,543 ms over 88.2 s of arrivals, rate 1.0001. The totals at 56 read 0 (no track length here).
+- Metrics (data type 2, 122 bytes, layer at 25): state, a signed pitch in % x 100 at 0x74 (-75 on layer 4, the CDJ's -0.75% earlier) [Verify] and the track ID at 0x76 (as the status packet's). Its other fields read 0.
+- Metadata (data type 4, 548 bytes): UTF-16 big-endian artist at 28 and title at 284 (256 bytes each [Verify]): layer 2 "Drunken Kong", "Pulse"; layer 4 title "Superstition (Azid Mix)", no artist. Both tracks are on the laptop (`Music\Musify\Download\to-the-recordbox\Pulse.wav`, 429.4 s; `...\Superstition (Azid Mix).wav`, 374.2 s), and titles alone are ambiguous ("Pulse" matches two files, "Superstition (Azid Mix)" two).
+- Mixer data (type 150, 270 bytes) arrived unasked, mostly zeros.
+- No answer at all, not even an error, to about 90 requests for beat grid (8), cues (12), small (16) or big (32) waveforms. Perhaps licence-gated or asked for differently [Verify]. So case B (look-ahead for a track the laptop does not have) is not reached through the Bridge yet.
+- What this gives: case A works from names. The Bridge names each deck's track and gives its playhead; the laptop's file of that name gives the whole analysis, ahead of the playhead. Matching: title and artist, then the file's length against the playhead (at least as long), then the kicks against the live audio to settle duplicates, with an operator override. A rekordbox XML export maps rekordbox's track IDs to file paths and may settle it exactly for the owner's own collection, if the Bridge's ID is rekordbox's [Verify]; a guest DJ's USB has its own IDs.
+- The probe asks again every 2 s for anything unanswered: its check of a data packet's type and layer (bytes 24 and 25) is right for the answers seen, but the unanswered types are never answered.
+
 ## Open points
 
 - Whether the CDJ-3000s send absolute positions to a listener that does not join the link (none arrived passively in the first capture) [Verify].
