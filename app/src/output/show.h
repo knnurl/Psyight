@@ -70,6 +70,10 @@ struct ShowConfig {
     TestPattern test;
     // Sections edited by hand (the labels), in place of the analysis's; null: the detection.
     std::shared_ptr<const SectionTimeline> sections;
+    // Follow mode: when the show's source changes (the lead deck's file, another file, live mode
+    // on the link), it crosses over from the last frame of the one before for this long. 0 (the
+    // default, follow mode off): a change cuts, as before.
+    double source_crossfade_s = 0.0;
 };
 
 struct ShowFrame {
@@ -130,6 +134,11 @@ class ShowRenderer {
     std::int64_t flashes_limited_ = 0;
     ShowFrame held_; // The last frame shown, for hold.
     std::string network_error_;
+    // ShowConfig::source_crossfade_s: the source last rendered, its last frame, the crossover.
+    const void *source_ = nullptr;
+    Frame source_frame_;
+    int crossfade_frames_ = 0;
+    int crossfade_left_ = 0;
 };
 
 class ShowThread {

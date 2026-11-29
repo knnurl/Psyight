@@ -155,6 +155,29 @@ ShowFrame ShowRenderer::render(const ShowConfig &config, double t_s) {
                     c = scaled(c, fade);
                 }
             }
+            if (config.source_crossfade_s > 0.0) { // Follow mode: a new source crosses over.
+                const void *source = config.live != nullptr
+                                         ? static_cast<const void *>(config.live.get())
+                                         : static_cast<const void *>(config.analysis.get());
+                if (source != source_ && source_ != nullptr &&
+                    source_frame_.size() == out.frame.size()) {
+                    crossfade_frames_ = std::max(
+                        1, static_cast<int>(config.source_crossfade_s * kTestPatternFrameRateHz));
+                    crossfade_left_ = crossfade_frames_;
+                }
+                source_ = source;
+                if (crossfade_left_ > 0) {
+                    const auto w = static_cast<float>(crossfade_left_--) /
+                                   static_cast<float>(crossfade_frames_);
+                    for (size_t i = 0; i < out.frame.size(); ++i) {
+                        const Rgb &a = source_frame_[i];
+                        Rgb &b = out.frame[i];
+                        b = {b.r + (a.r - b.r) * w, b.g + (a.g - b.g) * w, b.b + (a.b - b.b) * w};
+                    }
+                } else {
+                    source_frame_ = out.frame; // The one before's last frame, for the next.
+                }
+            }
             if (out.mix.to >= 0 && static_cast<size_t>(out.mix.to) < modulation_.size()) {
                 for (const ModRouteState &r : modulation_[static_cast<size_t>(out.mix.to)]) {
                     out.route_values.push_back(r.value);
