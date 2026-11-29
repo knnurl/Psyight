@@ -142,6 +142,10 @@ template <> const std::vector<Field<DropBurstParams>> &fields<DropBurstParams>()
         time_units_field<P>(),
         {{"hold_s", "Hold", "s", 0.0, 0.2, false, "Full brightness this long before the decay"},
          &P::hold_s},
+        {{"colour", "Colour", "", 0.0, 1.0, true, "White, or the palette's first colour",
+          "White|Palette"},
+         nullptr,
+         &P::colour},
     };
     return f;
 }

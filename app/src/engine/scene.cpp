@@ -228,13 +228,14 @@ class DropBurst final : public Effect {
         // The disc's soft edge, 10 cm on a 1 m rig.
         const double edge_m = size_in_m(0.1, p_.size_units, c.rig);
         const Vec3 centre = centre_of(c.rig);
+        const Rgb colour = p_.colour == 0 ? Rgb{1.0f, 1.0f, 1.0f} : c.palette.at(0.0);
         for (size_t i = 0; i < out.size(); ++i) {
             const Vec3 &q = c.rig.pixels[i].position;
             const double d = std::hypot(q.x - centre.x, q.y - centre.y, q.z - centre.z);
             // A filled disc with a soft edge, brightest at its rim.
             const double inside = std::clamp((radius_m - d) / edge_m + 1.0, 0.0, 1.0);
             const double rim = radius_m > 0.0 ? 0.5 + 0.5 * std::min(1.0, d / radius_m) : 1.0;
-            out[i] = scaled({1.0f, 1.0f, 1.0f}, level * inside * rim);
+            out[i] = scaled(colour, level * inside * rim);
         }
     }
 

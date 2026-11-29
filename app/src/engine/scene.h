@@ -159,6 +159,7 @@ struct DropBurstParams {
     int size_units = 1;      // 0 metres, 1 per metre of the rig's reach (engine/shape.h).
     int time_units = 1;      // 0 seconds, 1 beats against 150 BPM (engine/shape.h).
     double hold_s = 0.0;     // Peak hold before the decay (engine/shape.h hit_envelope).
+    int colour = 0;          // White, palette (its first colour).
 };
 
 // Mapping and clock values are engine/space.h's Mapping and Clock.
