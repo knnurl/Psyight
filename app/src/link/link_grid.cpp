@@ -87,8 +87,17 @@ std::int64_t ClockBridge::steady_ns(double live_s) const {
 }
 
 bool watch_track(TrackWatch &w, const DeckState &d, std::int64_t now_ns, const LiveParams &p) {
+    const bool new_id = w.seen && d.track_changes != w.track_changes;
+    w.track_changes = d.track_changes;
     if (!d.has_position) {
-        return false;
+        w.seen = w.seen || d.track_changes != 0;
+        return new_id;
+    }
+    if (new_id) {
+        w.seen = true;
+        w.length_s = d.track_length_s;
+        w.position_ms = deck_position_ms(d, now_ns);
+        return true;
     }
     const double position_ms = deck_position_ms(d, now_ns);
     bool fresh = false;

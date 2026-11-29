@@ -68,13 +68,15 @@ class ClockBridge {
 };
 
 // Whether a deck's report starts a new track against the last one watched (the plan's reset
-// triggers that need positions): its length changes by link_new_track_length_s or more, or its
-// playhead lands within link_new_track_start_s of the start after being link_new_track_jump_s
-// or more further on. Shared by the tracker and the follow engine.
+// triggers): a new track ID from the Bridge (DeckState::track_changes; no positions needed), or,
+// with positions, its length changes by link_new_track_length_s or more, or its playhead lands
+// within link_new_track_start_s of the start after being link_new_track_jump_s or more further
+// on. Shared by the tracker and the follow engine.
 struct TrackWatch {
     bool seen = false;
     double length_s = 0.0;
     double position_ms = 0.0;
+    long long track_changes = 0;
 };
 bool watch_track(TrackWatch &watch, const DeckState &deck, std::int64_t now_ns,
                  const LiveParams &params);
