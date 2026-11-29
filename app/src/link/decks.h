@@ -10,8 +10,9 @@
 // extrapolation spans little. Older players (CDJ-2000NXS2) send beats but no absolute position:
 // a passive listener cannot know where in the track they are (has_position stays false).
 // On air: channel n's flag is kept on deck n, and the follow engine maps channels to players
-// (link/follow.h). In the first capture channel 1 seemed to carry player 4 (its second flag rose
-// as player 4 started), so channel n is not always player n [Verify with the owner's wiring].
+// (link/follow.h). In the first capture channel 1 carried player 4 and channel 2 player 2 (the
+// owner's wiring, matching channel 1's second flag rising as player 4 started): channel n is not
+// always player n.
 #pragma once
 
 #include "link/packet.h"
