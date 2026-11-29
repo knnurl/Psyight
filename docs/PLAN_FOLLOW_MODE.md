@@ -116,6 +116,27 @@ The owner approved Psyight sending to the Bridge on this laptop (never to the bo
 - What this gives: case A works from names. The Bridge names each deck's track and gives its playhead; the laptop's file of that name gives the whole analysis, ahead of the playhead. Matching: title and artist, then the file's length against the playhead (at least as long), then the kicks against the live audio to settle duplicates, with an operator override. A rekordbox XML export maps rekordbox's track IDs to file paths and may settle it exactly for the owner's own collection, if the Bridge's ID is rekordbox's [Verify]; a guest DJ's USB has its own IDs.
 - The probe asks again every 2 s for anything unanswered: its check of a data packet's type and layer (bytes 24 and 25) is right for the answers seen, but the unanswered types are never answered.
 
+## Follow mode in the app (branch `follow-app`, from 2026-11-29)
+
+Three batches: the Bridge's decoders and client (1), track matching and `psyight_follow_check` (2), the listener, the app wiring and Show > Follow (3).
+
+### Batch 1: the Bridge decoders, the opt-in, decks from TCNet
+
+Key decisions (written before the code; the measured layouts are in link/tcnet.h):
+1. **Every TCNet message decoded and encoded** (link/tcnet.h): opt-in (2), status (5), time (254), data (200: metrics 2, metadata 4, others recognised only), request (20), error (13, layout from the specification [Verify]). Encoders build the measured layouts, for the tests, a simulator and the client. Metadata is UTF-16 big-endian (ASCII only so far [Verify]); the metrics pitch is signed % x 100 at 116 (seen negative only [Verify]).
+2. **A layer is not a player.** The status packet's source byte names the player on each layer; DeckSet maps time, metrics and metadata through it. Before any status packet, layer n is player n (the old rule, so a time packet alone still makes a deck). A status layer counts only with a name, a state or a track (at the Bridge's start every layer names player 2 with none). A player on two layers: the first.
+3. **One deck per player, both protocols.** TCNet fills the deck Pro DJ Link beats fill (by player number). Once a TCNet state is known it decides `playing` (beats do not, and "beats stopped" no longer stops it); the playhead (time packets, in track time: measured at 1 + pitch) extrapolates as before. The Bridge's zero totals leave the length unknown (a non-zero total still sets it).
+4. **A new track is a new non-zero track ID** from the status (DeckState::track_changes). 0 (unloading) is not a track. The metrics' track ID is used only before a status has arrived (the two can disagree for a moment at a load, and a false new track resets live mode's sections). A new ID clears the title and artist until the Bridge's metadata for it arrives. `watch_track` (link_grid.h) takes the track ID first, so the follow engine's generation and the link grid's reset fire on a new track without positions.
+5. **Our own packets are never applied**: a logged packet with "dir": "out", or a TCNet node named "PSYIGHT" (our opt-in looped back).
+6. **The Bridge client** (link/bridge_client.h), pure and separate from the sockets. A Bridge is a TCNet master (node type 2) heard from one of this machine's own addresses (given to it); it addresses nothing else. Parameters (BridgeClientParams, Engineer: not in the parameter registry, since nothing about them is musical or tuned by the operator):
+   - `opt_in_every_s` 1.0 (as tcnet_probe.py), to the Bridge's address, port 60000, slave node "PSYIGHT", node ID 0x5359, our socket's port as the listener port.
+   - Opted in once a time or data packet arrives after our first opt-in; requests only then, to the Bridge's listener port (byte 26 of its opt-in or status).
+   - Metadata once per (layer, track ID), asked again after `ask_after_s` 2 s, each wait `ask_backoff` 2 times longer, at most `ask_max_s` 30 s.
+   - Metrics come unasked (every 455 ms per layer in the capture): asked only when none came for `metrics_stale_s` 2 s.
+   - Beat grid, cues, small and big waveform (`probe` on): asked like metadata, but a type no layer has ever answered is given up after `probe_asks` 3 requests in all. Their answers are counted, not decoded (case B, later).
+   - An error reply stops the asks for that (layer, track). A Bridge silent for `offline_after_s` 5 s is offline: everything restarts.
+7. **Private captures in a test**: `captures: ...` in tests/tcnet_test.cpp replays the three captures of 2026-11-29 from `PSYIGHT_DATA_DIR` (else the repository's `data/`), and passes without them (the repository's way for private material: skipped cases and tools, never CI).
+
 ## Open points
 
 - Whether the CDJ-3000s send absolute positions to a listener that does not join the link (none arrived passively in the first capture) [Verify].
