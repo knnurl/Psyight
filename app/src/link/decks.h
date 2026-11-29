@@ -9,7 +9,9 @@
 // playing. CDJ-3000 positions arrive about every 30 ms and TCNet times every 1 to 40 ms, so the
 // extrapolation spans little. Older players (CDJ-2000NXS2) send beats but no absolute position:
 // a passive listener cannot know where in the track they are (has_position stays false).
-// On air: the mixer's channel n is taken as player n [Verify: the mixer's channel assignment].
+// On air: channel n's flag is kept on deck n, and the follow engine maps channels to players
+// (link/follow.h). In the first capture channel 1 seemed to carry player 4 (its second flag rose
+// as player 4 started), so channel n is not always player n [Verify with the owner's wiring].
 #pragma once
 
 #include "link/packet.h"

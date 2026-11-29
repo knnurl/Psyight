@@ -11,9 +11,16 @@
 //     absolute position (0x0b, CDJ-3000, about every 30 ms): track length in s at 0x24, playhead
 //       in ms at 0x28, pitch in % x 100 (signed) at 0x2c, BPM x 10 at 0x38 (0xffffffff when the
 //       track has no grid) [Verify].
-// Offsets confirmed by a capture lose their [Verify] (none yet: the logger's beat fields agree
-// with the analysis but have not met a real CDJ). Encoders build the same layouts, for the
-// simulator and the tests.
+// First capture (2026-11-29, three CDJ-3000s and a DJM-A9 on their switch, about 12 minutes,
+// docs/PLAN_FOLLOW_MODE.md "First capture"): confirmed the keep-alive's name, number and IP
+// offsets, and every beat field above. The BPM is the track's at 0% pitch (beats arrive at
+// 60 / (bpm * (1 + pitch)) s, within 0.05 ms over 100 beats at +9.30%), and next_beat_ms and
+// next_bar_ms are in track time, not scaled by the pitch. The DJM-A9's on-air packet is 0x35
+// bytes although the A9 has four channels, so the six-channel reading of 0x2e and 0x2f is
+// unconfirmed (both read 0 there). No absolute position packet arrived passively. Two
+// CDJ-3000s announced themselves as "NXS-GW", number 25, on 50000 while their beats said
+// "CDJ-3000", players 2 and 3: a deck is known by its beats, not its keep-alive. Encoders build
+// the same layouts, for the simulator and the tests.
 #pragma once
 
 #include <array>
@@ -42,10 +49,10 @@ struct KeepAlive {
 struct Beat {
     std::string name;
     int device = 0;
-    double bpm = 0.0;   // The track's BPM at 0% pitch; heard: bpm * (1 + pitch) [Verify].
+    double bpm = 0.0;   // The track's BPM at 0% pitch; heard: bpm * (1 + pitch) (measured).
     double pitch = 0.0; // Fraction: 0.06 is +6%.
     int beat_in_bar = 0;
-    std::uint32_t next_beat_ms = 0;
+    std::uint32_t next_beat_ms = 0; // In track time: divide by 1 + pitch for the time heard.
     std::uint32_t next_bar_ms = 0;
 };
 

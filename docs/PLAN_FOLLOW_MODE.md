@@ -84,9 +84,21 @@ Detailed in `docs/STUDIO_CHECKLIST.md`.
 4. `psyight_follow_check` on that log: the decoders' [Verify] offsets checked, the delay measured (if the tool is not built yet, the log and recording are kept for it). Then the same with the Bridge and `--tcnet`.
 5. Follow mode in the app.
 
+## First capture (2026-11-29)
+
+Three CDJ-3000s and a DJM-A9; the laptop first cabled straight to one CDJ, then on the booth's switch. `python tools/python/djlink_log.py --out data/djlink`, about 12 minutes (`data/djlink/djlink-20261129-165715.jsonl`, not in the repo). No audio was recorded alongside it, so the delay is not measured yet. Read with scratch scripts (packet types per device, beat intervals against the BPM and pitch fields, each on-air byte over time).
+
+- Ports: rekordbox held 50000 and AnyDesk 50001 until quit; then 3,714 packets in 12.3 minutes, all Pro DJ Link.
+- Devices: players 2, 3 and 4 (beat packets name "CDJ-3000" at 0x0b, the player at 0x21) and the DJM-A9 (33). Two of the CDJ-3000s announced themselves on 50000 only as "NXS-GW", number 25, type byte 2, also sending a 38-byte type 0x40 packet on 50002 every 2 to 3 s; the third announced as "CDJ-3000" number 4 and was seen claiming its number. Alone on a cable to the laptop, a CDJ-3000 still sent beats while playing. Why some announce as NXS-GW is unknown [Verify]. Decks are known by their beat packets; the keep-alive's number 25 is outside 1 to 6 and is ignored.
+- Beat packets (type 0x28, 96 bytes): every offset in link/prodjlink.h confirmed. Across 1,447 beats on three players: the BPM field is the track's at 0% pitch, and beats arrive at 60 / (bpm * (1 + pitch)) s (at +9.30%: median 378.54 ms against 378.58 predicted; at +2.45%: 472.31 against 472.30); next_beat_ms and next_bar_ms are in track time (414 ms at +9.30%, where beats are 378.5 ms apart). Arrival jitter about a steady grid: p95 1.5 to 2.6 ms. Beat in bar steps 1 to 4 without a gap while playing.
+- No absolute position packet (type 0x0b) arrived in 12 minutes with up to three CDJ-3000s playing: passively, the CDJ-3000s here sent beats only. Perhaps positions go only to devices that join the link [Verify]. So case C runs on beats alone (link/link_grid.h already allows it): the time left on a track is unknown (-1) and a new track is found only from a change of lead deck, not from the track's length or a jump to its start.
+- DJM-A9 on-air packets (type 0x03, 53 bytes, every 300 ms): 0x24 to 0x27 one flag per channel (channel 1 off 560 to 613 s, then on; channel 2 on throughout; 3 and 4 off). A second set at 0x28 to 0x2b: channel 1's rose at 618.1 s, the moment player 4 started playing, and channel 2's stayed on with player 2 playing throughout, so it reads as "on air and its source playing" [Verify]. If so, channel 1 carried player 4 here, not player 1: the default channel n to player n is wrong for this booth, and the mapping might be learnt from that second set. 0x2c toggled about twice a second (unknown). The decoder reads a 53-byte packet as six channels (5 and 6 at 0x2e and 0x2f, both 0 here) although the A9 has four.
+- Not captured yet: the mixer's MIDI faders; a controlled fader, crossfader and pause test to settle the A9's bytes; audio from the A9 alongside, for the delay; the Bridge's TCNet.
+
 ## Open points
 
-- Whether the DJM-A9 and the CDJ models at hand send on-air flags and CDJ-3000 absolute positions to a passive listener [Verify].
+- Whether the CDJ-3000s send absolute positions to a listener that does not join the link (none arrived passively in the first capture) [Verify].
+- What a CDJ-3000 announcing itself as "NXS-GW", number 25, means, and the A9's on-air bytes 0x28 to 0x2c [Verify].
 - Whether the CDJ-3000 position packet's BPM is the track's or the tempo heard (with the pitch applied) [Verify].
 - Whether a beat packet leaves the player on the beat as heard at its output, and how late the room's audio reaches the capture clock against the packets' arrival (the phase-3 delay measures the sum; expected within 80 ms) [Verify].
 - The DJM-A9's MIDI control map for faders and crossfader, and whether it sends them continuously [Verify].

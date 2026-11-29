@@ -32,7 +32,8 @@
 namespace psyight {
 
 // The tempo heard from a deck: its BPM at 0% pitch times 1 + pitch. The one place the BPM's
-// meaning is applied; what each packet's BPM field holds is the decoders' [Verify].
+// meaning is applied. Measured for the beat packet's BPM on CDJ-3000s (link/prodjlink.h); the
+// position packet's is the decoders' [Verify].
 double heard_bpm(const DeckState &deck);
 
 class ClockBridge {
