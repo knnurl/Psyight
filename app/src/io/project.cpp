@@ -669,6 +669,16 @@ Result<Project> parse_project_json(std::string_view json_text) {
 
         p.latency_offset_ms = number(root, "latency_offset_ms", 0.0, -1000.0, 1000.0);
         p.show_pack = optional<std::string>(root, "show_pack", "");
+        if (const auto it = root.find("follow"); it != root.end()) {
+            const json &f = *it;
+            if (const auto map = f.find("channel_player"); map != f.end()) {
+                const json::array_t &players = map->get_ref<const json::array_t &>();
+                for (size_t c = 0; c < p.follow.channel_player.size() && c < players.size(); ++c) {
+                    p.follow.channel_player[c] = std::clamp(players[c].get<int>(), 0, 6);
+                }
+            }
+            p.follow.trim_ms = number(f, "trim_ms", 0.0, -500.0, 500.0);
+        }
         if (const auto it = root.find("midi"); it != root.end()) {
             const json &midi = *it;
             p.midi_port = midi.value("port", std::string());
@@ -756,7 +766,7 @@ Result<std::string> to_project_json(const Project &p) {
         for (const Palette &palette : p.palettes) {
             palettes.push_back(palette_json(palette));
         }
-        const json root = {
+        json root = {
             {"schema", kProjectSchemaVersion},
             {"rig", rig_json(strips, p.rig_source)},
             {"patch",
@@ -808,6 +818,10 @@ Result<std::string> to_project_json(const Project &p) {
             {"midi", {{"port", p.midi_port}, {"bindings", midi_bindings}}},
             {"macros", macros},
         };
+        if (p.follow != FollowSettings{}) { // Only when changed: older files read the same.
+            root["follow"] = {{"channel_player", p.follow.channel_player},
+                              {"trim_ms", finite(p.follow.trim_ms, "trim_ms")}};
+        }
         return root.dump(2) + "\n";
     } catch (const json::exception &e) {
         return Error{std::string("cannot write project: ") + e.what()};
