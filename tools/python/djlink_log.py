@@ -101,6 +101,9 @@ def main():
                         help="listen on this and the next two ports (tests only)")
     parser.add_argument("--tcnet", action="store_true",
                         help="log TCNet (PRO DJ LINK Bridge's output) instead of Pro DJ Link")
+    parser.add_argument("--share", action="store_true",
+                        help="SO_REUSEADDR: listen beside another program holding the ports "
+                             "(the Bridge holds 60001 and 60002); still sends nothing")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
     ports = TCNET_PORTS if args.tcnet else PORTS
@@ -111,6 +114,8 @@ def main():
         actual = port - ports[0] + base
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        if args.share:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind((args.host, actual))
         except OSError as e:

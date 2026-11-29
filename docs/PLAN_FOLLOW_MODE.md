@@ -95,6 +95,15 @@ Three CDJ-3000s and a DJM-A9; the laptop first cabled straight to one CDJ, then 
 - DJM-A9 on-air packets (type 0x03, 53 bytes, every 300 ms): 0x24 to 0x27 one flag per channel (channel 1 off 560 to 613 s, then on; channel 2 on throughout; 3 and 4 off). A second set at 0x28 to 0x2b: channel 1's rose at 618.1 s, the moment player 4 started playing, and channel 2's stayed on with player 2 playing throughout, so it reads as "on air and its source playing" [Verify]. If so, channel 1 carried player 4 here, not player 1: the default channel n to player n is wrong for this booth, and the mapping might be learnt from that second set. 0x2c toggled about twice a second (unknown). The decoder reads a 53-byte packet as six channels (5 and 6 at 0x2e and 0x2f, both 0 here) although the A9 has four.
 - Not captured yet: the mixer's MIDI faders; a controlled fader, crossfader and pause test to settle the A9's bytes; audio from the A9 alongside, for the delay; the Bridge's TCNet.
 
+## Bridge capture (2026-11-29)
+
+PRO DJ LINK Bridge on the laptop, same booth. `python tools/python/djlink_log.py --tcnet --share` (`--share` sets SO_REUSEADDR, as the Bridge itself holds 60001 and 60002), about 4 minutes (`data/djlink/tcnet-20261129-172235.jsonl`, not in the repo).
+
+- Setup: Windows Firewall had two Block Inbound rules for the Bridge (a cancelled prompt), so it showed offline; switched to Allow (Public). Its TCNET tab needed its INTERFACE set to the wired adapter before it sent anything. The Bridge joins the Pro DJ Link network itself, as device 1, and lists the CDJ-3000s (firmware V3.20, shown in red) and the DJM-A9.
+- Received passively: opt-in (type 2) and status (type 5, 300 bytes, median every 107 ms), from the Bridge's own address. Status per layer: source player at 34 (layers 2 and 4 carried players 2 and 4, the rest 0), state at 42, a track ID at 50 (4 bytes, little end), device name at 172 (16 bytes). States seen: 0 none, 3 playing, 4 looping, 5 paused, 6 stopped, 7 cue down, 17 before an unload (perhaps the track's end) [Verify 17]. The track ID went to 0 and then to a new value on every load (305 then 272 on player 4; 468, 0, 265, back to 468 on player 2), likely the rekordbox database ID [Verify].
+- Not received: time packets (type 254, the playheads), on 60001 or 60002, on any address (wildcard, the wired address, loopback). In TCNet a node opts in before the master sends to it, and the Bridge's manual says some information needs a licensed application [Verify which]. So the playheads, totals and the data requests (waveform, beat grid, cues) need Psyight to send an opt-in to the Bridge on this laptop: the first time Psyight would send anything. The owner's decision.
+- What this gives already, passively: a new track on any deck the moment it loads (the track ID), play, pause, cue and loop states, and which player each layer is, every 107 ms. With the Pro DJ Link beats, case C gets its new-track reset without positions.
+
 ## Open points
 
 - Whether the CDJ-3000s send absolute positions to a listener that does not join the link (none arrived passively in the first capture) [Verify].

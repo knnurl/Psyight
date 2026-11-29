@@ -8,6 +8,13 @@
 // each), total times at 56, beat markers at 88 (1 byte each), states at 96 [Verify the totals,
 // markers and states: the logger has only read the playheads].
 // Layers 1 to 4 are taken as players 1 to 4 [Verify with the Bridge].
+// First capture with the Bridge (2026-11-29, docs/PLAN_FOLLOW_MODE.md "Bridge capture"): no time
+// packet reached a listener that had not opted in, on any address. Status packets (type 5, 300
+// bytes, every 107 ms) did, and carry per layer: the source player at 34 (layers 2 and 4 were
+// players 2 and 4), the state at 42 (3 playing, 4 looping, 5 paused, 6 stopped, 7 cue down; 17
+// seen before a track was unloaded, perhaps its end [Verify]), a track ID at 50 (4 bytes, little
+// end; changed on every load, likely the rekordbox database ID [Verify]) and the device name at
+// 172 (16 bytes). Not decoded here yet.
 #pragma once
 
 #include <array>
