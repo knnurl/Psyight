@@ -70,7 +70,7 @@ add_library(psyight_lib STATIC src/core/params.cpp src/core/pitch.cpp src/io/lab
                                src/engine/scene.cpp src/engine/rig_templates.cpp src/engine/strip_edit.cpp src/engine/presets.cpp src/engine/limiters.cpp
                                src/engine/automation.cpp src/engine/modulation.cpp
                                src/engine/effect_spec.cpp src/engine/space.cpp
-                               src/engine/pattern_effects.cpp src/engine/hex_effects.cpp src/engine/hex2_effects.cpp src/engine/post.cpp src/link/packet.cpp src/link/prodjlink.cpp src/link/tcnet.cpp src/link/decks.cpp src/link/link_grid.cpp src/link/follow.cpp src/link/bridge_client.cpp src/engine/shape.cpp src/engine/aurora.cpp src/engine/variations.cpp
+                               src/engine/pattern_effects.cpp src/engine/hex_effects.cpp src/engine/hex2_effects.cpp src/engine/post.cpp src/link/packet.cpp src/link/prodjlink.cpp src/link/tcnet.cpp src/link/decks.cpp src/link/link_grid.cpp src/link/follow.cpp src/link/bridge_client.cpp src/link/track_match.cpp src/link/follow_core.cpp src/link/follow_analysis.cpp src/engine/shape.cpp src/engine/aurora.cpp src/engine/variations.cpp
                                src/io/text_file.cpp src/io/session_record.cpp
                                src/output/recorder.cpp src/analysis/student_data.cpp
                                src/io/project.cpp
@@ -143,6 +143,10 @@ target_link_libraries(psyight_label_draft PRIVATE psyight_options psyight_lib)
 add_executable(psyight_live_check src/live_check_main.cpp)
 target_link_libraries(psyight_live_check PRIVATE psyight_options psyight_lib)
 
+# Replays link logs through follow mode and prints the timeline; measures the kick check.
+add_executable(psyight_follow_check src/follow_check_main.cpp)
+target_link_libraries(psyight_follow_check PRIVATE psyight_options psyight_lib)
+
 # Runs the live show for hours on a looping file and logs timing and memory (M6 soak test).
 add_executable(psyight_soak src/soak_main.cpp)
 target_link_libraries(psyight_soak PRIVATE psyight_options psyight_lib psapi)
@@ -204,7 +208,7 @@ add_executable(psyight_tests tests/test_main.cpp tests/dependency_smoke_test.cpp
                              tests/svg_rig_test.cpp tests/dxf_rig_test.cpp
                              tests/rig_export_test.cpp tests/strip_edit_test.cpp tests/joints_test.cpp
                              tests/hex_effects_test.cpp
-                             tests/show_golden_test.cpp tests/shape_test.cpp tests/presets_golden_test.cpp tests/hex2_effects_test.cpp tests/cagan_effects_test.cpp tests/inputs_golden_test.cpp tests/post_test.cpp tests/link_test.cpp tests/link_grid_test.cpp tests/follow_test.cpp tests/tcnet_test.cpp
+                             tests/show_golden_test.cpp tests/shape_test.cpp tests/presets_golden_test.cpp tests/hex2_effects_test.cpp tests/cagan_effects_test.cpp tests/inputs_golden_test.cpp tests/post_test.cpp tests/link_test.cpp tests/link_grid_test.cpp tests/follow_test.cpp tests/tcnet_test.cpp tests/track_match_test.cpp
                              tests/build_kit_test.cpp
                              ../firmware/node-f767/src/core/protocol.c
                              ../firmware/node-f767/src/core/node_core.c
