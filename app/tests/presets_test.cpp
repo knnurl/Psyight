@@ -178,8 +178,9 @@ TEST_CASE("presets: the user's presets are files beside the project") {
 }
 
 TEST_CASE("presets: the choreographed packs cover every section, grooves by energy") {
-    for (const char *name : {"Psy club", "Dark forest", "Hexagon 2", "Hexagon 3: Tunnel",
-                             "Hexagon 3: Geometry", "Hexagon 3: Pulse", "Hexagon 4"}) {
+    for (const char *name :
+         {"Psy club", "Dark forest", "Hexagon 2", "Hexagon 3: Tunnel", "Hexagon 3: Geometry",
+          "Hexagon 3: Pulse", "Hexagon 4", "Hexagon 4: Red room"}) {
         CAPTURE(name);
         const std::vector<ShowPack> packs = builtin_show_packs();
         const auto pack = std::find_if(packs.begin(), packs.end(),
@@ -246,14 +247,17 @@ TEST_CASE("presets: Hexagon 2 and 3 render every scene on the mandala, lit over 
     CHECK(index_of("Hexagon 3: Geometry") == index_of("Hexagon 2") + 2);
     CHECK(index_of("Hexagon 3: Pulse") == index_of("Hexagon 2") + 3);
     CHECK(index_of("Hexagon 4") == index_of("Hexagon 2") + 4);
-    CHECK(static_cast<size_t>(index_of("Hexagon 4")) == packs.size() - 1);
+    CHECK(index_of("Hexagon 4: Red room") == index_of("Hexagon 2") + 5);
+    CHECK(static_cast<size_t>(index_of("Hexagon 4: Red room")) == packs.size() - 1);
     for (const char *name : {"Hexagon 2", "Hexagon 3: Tunnel", "Hexagon 3: Geometry",
-                             "Hexagon 3: Pulse", "Hexagon 4"}) {
+                             "Hexagon 3: Pulse", "Hexagon 4", "Hexagon 4: Red room"}) {
         CAPTURE(name);
         const auto pack = packs.begin() + index_of(name);
         REQUIRE(pack != packs.end());
         const std::string n = name;
-        CHECK(pack->scenes.size() == (n == "Hexagon 2" ? 14u : n == "Hexagon 4" ? 20u : 8u));
+        CHECK(pack->scenes.size() == (n == "Hexagon 2"             ? 14u
+                                      : n.starts_with("Hexagon 4") ? 19u
+                                                                   : 8u));
         CHECK(pack->automation.palette_rotation == PaletteRotation::scene_list);
         Rig rig;
         for (const RigPreset &p : builtin_rig_presets()) {
@@ -373,13 +377,97 @@ TEST_CASE("presets: Hexagon 4 rotates several scenes per section, the Hexagon pa
         }
     }
     for (const char *name :
-         {"Hex tunnel", "Hex radar", "Tunnel 3", "Pitch tunnel", "Note rings", "Cube 3", "Lattice",
-          "Radar 3", "Ring rain", "Star radar", "Hammer", "Comet rain"}) {
+         {"Hex tunnel", "Hex radar", "Tunnel 3", "Note rings", "Cube 3", "Lattice", "Radar 3",
+          "Ring rain", "Star radar", "Hammer", "Comet rain"}) {
         CAPTURE(name);
         CHECK(std::find(grooves.begin(), grooves.end(), name) != grooves.end());
     }
     for (const char *label : {"intro", "outro"}) {
         CAPTURE(label);
         CHECK(scene_for_label(hex4.scenes, label, 0) != scene_for_label(hex4.scenes, label, 1));
+    }
+    // The owner took Pitch tunnel out of Hexagon 4 (2026-11-29).
+    for (const Scene &s : hex4.scenes) {
+        CHECK(s.name != "Pitch tunnel");
+    }
+}
+
+TEST_CASE("presets: Hexagon 4: Red room is Hexagon 4 in red, magenta and UV, no hue routes") {
+    const std::vector<ShowPack> packs = builtin_show_packs();
+    const auto named = [&](const char *name) {
+        return *std::find_if(packs.begin(), packs.end(),
+                             [&](const ShowPack &p) { return p.name == name; });
+    };
+    const ShowPack hex4 = named("Hexagon 4");
+    const ShowPack red = named("Hexagon 4: Red room");
+    REQUIRE(red.scenes.size() == hex4.scenes.size());
+    CHECK(red.automation.rotate_every_phrases == hex4.automation.rotate_every_phrases);
+    CHECK(red.automation.palette_rotation == PaletteRotation::scene_list);
+    Rig rig;
+    for (const RigPreset &p : builtin_rig_presets()) {
+        if (p.name == "Hexagon mandala") {
+            rig = build_rig(p.strips);
+        }
+    }
+    REQUIRE_FALSE(rig.pixels.empty());
+    for (size_t i = 0; i < red.scenes.size(); ++i) {
+        const Scene &s = red.scenes[i];
+        CAPTURE(s.name);
+        // The same scene, sections and layers; only the colours and hue routes differ.
+        CHECK(s.name == hex4.scenes[i].name);
+        CHECK(s.sections == hex4.scenes[i].sections);
+        CHECK(s.layers.size() == hex4.scenes[i].layers.size());
+        for (const ModRoute &r : s.routes) {
+            CHECK(r.target != ModTarget::hue_shift);
+            CHECK(r.param != "hue_offset_deg");
+        }
+        REQUIRE(s.palette_list.size() == 2);
+        // Rendered over a bar with each of its palettes: the light is red and blue, green at
+        // most a small share (orange and amber accents), never white.
+        for (const int pal : s.palette_list) {
+            CAPTURE(red.palettes[static_cast<size_t>(pal)].name);
+            Scene one = s;
+            one.palette = pal;
+            double r_sum = 0.0;
+            double g_sum = 0.0;
+            double b_sum = 0.0;
+            for (int k = 0; k < 16; ++k) {
+                EngineInputs in;
+                in.beat_s = 0.4;
+                in.t_s = 40.0 + 0.1 * k + 0.03;
+                in.beat_index = 100 + k / 4;
+                in.beat_phase = (k % 4) * 0.25 + 0.075;
+                in.bar_index = 25;
+                in.bar_phase = in.t_s / 1.6 - std::floor(in.t_s / 1.6);
+                in.phrase_index = 3;
+                in.phrase_phase = 0.3 + 0.01 * k;
+                in.section = s.sections.front();
+                in.since_section_s = 0.05 + 0.1 * k;
+                in.section_length_s = 12.8;
+                in.section_end_known = true;
+                in.section_progress = in.since_section_s / 12.8;
+                in.riser = 0.3;
+                in.kicks_so_far = 100 + k / 4;
+                in.since_kick_s = (k % 4) * 0.1 + 0.03;
+                in.hats_so_far = 200 + k / 2;
+                in.since_hat_s = (k % 2) * 0.1 + 0.02;
+                in.bass_notes_so_far = 300 + k;
+                in.bass_active = k % 4 != 0;
+                in.bass_midi = 35;
+                in.bass_velocity = 0.9;
+                in.bass_confidence = 0.8;
+                in.since_bass_onset_s = 0.04;
+                in.residual_level = 0.4;
+                for (const Rgb &c : render_scene(one, rig, in, red.palettes, 1)) {
+                    r_sum += c.r;
+                    g_sum += c.g;
+                    b_sum += c.b;
+                }
+            }
+            const double total = r_sum + g_sum + b_sum;
+            MESSAGE("green share " << g_sum / total << ", red " << r_sum / total);
+            CHECK(total > 0.0);
+            CHECK(g_sum <= 0.08 * total);
+        }
     }
 }

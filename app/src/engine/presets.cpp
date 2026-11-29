@@ -88,14 +88,9 @@ ModRoute route_by_id(const char *source, const char *target, int layer, double a
     return r;
 }
 
-// A pack whose scenes each rotate through their own palettes (named, added to the pack as
-// needed), palette shift every two phrases.
-ShowPack rotating_pack(std::string name, std::string description,
-                       const std::vector<ScenePreset> &chosen,
+// Appends each listed scene's palettes (named, added to the pack as needed) to its palette list.
+void add_palette_lists(ShowPack &pack,
                        const std::vector<std::pair<std::string, std::vector<std::string>>> &lists) {
-    ShowPack pack = pack_of(std::move(name), std::move(description), chosen);
-    pack.automation.palette_every_phrases = 2;
-    pack.automation.palette_rotation = PaletteRotation::scene_list;
     for (Scene &s : pack.scenes) {
         for (const auto &[scene, palettes] : lists) {
             if (s.name != scene) {
@@ -113,6 +108,16 @@ ShowPack rotating_pack(std::string name, std::string description,
             }
         }
     }
+}
+
+// A pack whose scenes each rotate through their own palettes, palette shift every two phrases.
+ShowPack rotating_pack(std::string name, std::string description,
+                       const std::vector<ScenePreset> &chosen,
+                       const std::vector<std::pair<std::string, std::vector<std::string>>> &lists) {
+    ShowPack pack = pack_of(std::move(name), std::move(description), chosen);
+    pack.automation.palette_every_phrases = 2;
+    pack.automation.palette_rotation = PaletteRotation::scene_list;
+    add_palette_lists(pack, lists);
     return pack;
 }
 
@@ -136,6 +141,10 @@ std::vector<Palette> builtin_palettes() {
         {"Fern glow", {{0.1f, 0.8f, 0.2f}, {0.0f, 0.5f, 0.5f}, {1.0f, 0.3f, 0.0f}}},
         {"Abyss", {{0.0f, 0.8f, 1.0f}, {1.0f, 0.0f, 0.6f}, {0.2f, 0.0f, 1.0f}}},
         // END Cagan palettes
+        // Dark-room palettes (Hexagon 4: Red room): red, magenta and UV, almost no green.
+        {"Blood", {{0.6f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.05f}, {0.5f, 0.0f, 0.2f}}},
+        {"Red UV", {{1.0f, 0.0f, 0.1f}, {0.8f, 0.0f, 0.6f}, {0.35f, 0.0f, 1.0f}}},
+        {"Infrared", {{1.0f, 0.12f, 0.0f}, {0.85f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.3f}}},
     };
     palettes.insert(palettes.end(), more.begin(), more.end());
     return palettes;
@@ -3171,17 +3180,16 @@ std::vector<ShowPack> builtin_show_packs() {
     ShowPack hex4 = rotating_pack(
         "Hexagon 4",
         "The Hexagon pack with more to rotate through: hex tunnels, radar sweeps, the cube, the "
-        "lattice, the pitch tunnel and note rings in grooves; comet and ring rain, star radar and "
-        "the hammer when the energy rises; two blooms for drops, two intros, two outros.",
-        {find(looks, "Hex tunnel"),   find(looks, "Hex radar"),    find(looks, "Comet rain"),
-         find(looks, "Nebula"),       find(looks, "Hex pressure"), find(looks, "Drop bloom"),
-         find(looks, "Hex echoes"),   find(looks, "Deep space"),   find(looks, "Tunnel 3"),
-         find(looks, "Pitch tunnel"), find(looks, "Note rings"),   find(looks, "Cube 3"),
-         find(looks, "Lattice"),      find(looks, "Radar 3"),      find(looks, "Ring rain"),
-         find(looks, "Star radar"),   find(looks, "Hammer"),       find(looks, "Bloom 3"),
-         find(looks, "Facet intro"),  find(looks, "Deep tunnel")},
+        "lattice and note rings in grooves; comet and ring rain, star radar and the hammer when "
+        "the energy rises; two blooms for drops, two intros, two outros.",
+        {find(looks, "Hex tunnel"), find(looks, "Hex radar"), find(looks, "Comet rain"),
+         find(looks, "Nebula"), find(looks, "Hex pressure"), find(looks, "Drop bloom"),
+         find(looks, "Hex echoes"), find(looks, "Deep space"), find(looks, "Tunnel 3"),
+         find(looks, "Note rings"), find(looks, "Cube 3"), find(looks, "Lattice"),
+         find(looks, "Radar 3"), find(looks, "Ring rain"), find(looks, "Star radar"),
+         find(looks, "Hammer"), find(looks, "Bloom 3"), find(looks, "Facet intro"),
+         find(looks, "Deep tunnel")},
         {{"Tunnel 3", {"UV violet", "Magenta storm"}},
-         {"Pitch tunnel", {"UV violet", "Magenta storm"}},
          {"Note rings", {"Ocean UV", "UV violet"}},
          {"Cube 3", {"UV violet", "Ocean UV"}},
          {"Lattice", {"Ocean UV", "Toxic"}},
@@ -3207,7 +3215,78 @@ std::vector<ShowPack> builtin_show_packs() {
             s.sections = {"outro"}; // As in the Hexagon pack: Hex echoes takes the intros.
         }
     }
+
+    // Hexagon 4: Red room: Hexagon 4's scenes and choreography for dark rooms, in red, magenta
+    // and UV only. Hue routes are dropped so no scene swings to green, cyan or yellow, and every
+    // colour setting on white or pitch hue (the hue wheel by pitch class) takes the palette
+    // instead: the drops' white flashes and the bass's pitch colours become red and violet.
+    ShowPack red = hex4;
+    red.name = "Hexagon 4: Red room";
+    red.description = "Hexagon 4 for dark rooms: the same scenes and choreography in deep red, "
+                      "magenta and UV only, no green, cyan or white; blood red in the intros and "
+                      "outros, violet in breakdowns, infrared and magenta when the energy rises.";
+    red.palettes.clear();
+    for (Scene &s : red.scenes) {
+        s.palette_list.clear();
+        std::erase_if(s.routes, [](const ModRoute &r) {
+            return r.target == ModTarget::hue_shift || r.param == "hue_offset_deg";
+        });
+        for (Layer &l : s.layers) {
+            const std::vector<EffectParamInfo> infos = effect_param_infos(l.spec.type());
+            EffectSpec spec = l.spec;
+            for (size_t i = 0; i < infos.size(); ++i) {
+                const std::string id = infos[i].id;
+                if (id != "colour" && id != "colours") {
+                    continue;
+                }
+                const auto value = static_cast<int>(effect_param(spec, i));
+                const std::string now = effect_option_name(infos[i], value);
+                if (now != "White" && now != "Pitch hue") {
+                    continue;
+                }
+                for (int v = static_cast<int>(infos[i].min); v <= static_cast<int>(infos[i].max);
+                     ++v) {
+                    if (effect_option_name(infos[i], v) == "Palette") {
+                        set_effect_param(spec, i, v);
+                    }
+                }
+            }
+            // The layer's effect is built from its spec: rebuilt with the new settings.
+            Layer rebuilt = make_layer(spec, l.blend, l.opacity);
+            rebuilt.enabled = l.enabled;
+            rebuilt.group = l.group;
+            l = std::move(rebuilt);
+        }
+    }
+    const std::vector<std::string> groove_a = {"Blood", "Red UV"};
+    const std::vector<std::string> groove_b = {"Red UV", "Infrared"};
+    const std::vector<std::string> high = {"Infrared", "Magenta storm"};
+    const std::vector<std::string> drop = {"Red UV", "Magenta storm"};
+    const std::vector<std::string> quiet = {"Mono violet", "Blood"};
+    add_palette_lists(red, {{"Hex tunnel", groove_a},
+                            {"Hex radar", groove_b},
+                            {"Tunnel 3", groove_a},
+                            {"Note rings", groove_b},
+                            {"Cube 3", groove_a},
+                            {"Lattice", groove_b},
+                            {"Radar 3", groove_a},
+                            {"Comet rain", high},
+                            {"Ring rain", high},
+                            {"Star radar", high},
+                            {"Hammer", high},
+                            {"Nebula", {"Mono violet", "Red UV"}},
+                            {"Hex pressure", {"Infrared", "Blood"}},
+                            {"Drop bloom", drop},
+                            {"Bloom 3", drop},
+                            {"Hex echoes", quiet},
+                            {"Facet intro", quiet},
+                            {"Deep space", {"Blood", "Mono violet"}},
+                            {"Deep tunnel", {"Blood", "Mono violet"}}});
+    for (Scene &s : red.scenes) {
+        s.palette = s.palette_list.empty() ? 0 : s.palette_list.front();
+    }
     packs.push_back(std::move(hex4));
+    packs.push_back(std::move(red));
     return packs;
 }
 

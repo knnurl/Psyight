@@ -167,14 +167,6 @@
         "quarter_above_20": 0.0,
         "seconds": 0.0
       },
-      "Pitch tunnel": {
-        "flashes_alone": 0,
-        "max_byte": 0,
-        "max_flashes_alone_in_1s": 0,
-        "median_lit_pixels": 0.0,
-        "quarter_above_20": 0.0,
-        "seconds": 0.0
-      },
       "Radar 3": {
         "flashes_alone": 230,
         "max_byte": 0,
@@ -211,46 +203,46 @@
   },
   "Hexagon 4, options off": {
     "current_max_a": 3.7208235294117653,
-    "current_mean_a": 1.461878057079663,
-    "dark_before_mean": 0.34745750553776694,
-    "dark_mean": 0.7898011377765554,
+    "current_mean_a": 1.460294032580493,
+    "dark_before_mean": 0.34922117396810187,
+    "dark_mean": 0.7893946523736852,
     "flashes_after": 10,
     "flashes_before": 211,
     "groups": {
       "hex": {
-        "dark_share": 0.016811279826464208,
+        "dark_share": 0.01789587852494577,
         "max_byte": 34,
-        "mean_byte": 2.5343427561431886
+        "mean_byte": 2.524163405219085
       },
       "inner": {
-        "dark_share": 0.0710412147505423,
+        "dark_share": 0.10737527114967461,
         "max_byte": 34,
-        "mean_byte": 2.8375223993209495
+        "mean_byte": 2.837274827878902
       },
       "left": {
-        "dark_share": 0.016811279826464208,
+        "dark_share": 0.01789587852494577,
         "max_byte": 34,
-        "mean_byte": 2.504618948503507
+        "mean_byte": 2.513180277439934
       },
       "middle": {
-        "dark_share": 0.055314533622559656,
+        "dark_share": 0.07863340563991324,
         "max_byte": 30,
-        "mean_byte": 2.7857225273457393
+        "mean_byte": 2.7837187120198177
       },
       "outer": {
-        "dark_share": 0.09273318872017354,
+        "dark_share": 0.05422993492407809,
         "max_byte": 31,
-        "mean_byte": 2.1618394386565223
+        "mean_byte": 2.1965007688939115
       },
       "right": {
-        "dark_share": 0.016811279826464208,
+        "dark_share": 0.01789587852494577,
         "max_byte": 34,
-        "mean_byte": 2.5314152236697414
+        "mean_byte": 2.522837698895341
       },
       "spokes": {
-        "dark_share": 0.01843817787418655,
+        "dark_share": 0.019522776572668113,
         "max_byte": 34,
-        "mean_byte": 2.693920974933719
+        "mean_byte": 2.604650593516507
       }
     },
     "max_after_in_1s": 2,
@@ -371,17 +363,9 @@
       },
       "Note rings": {
         "flashes_alone": 0,
-        "max_byte": 0,
+        "max_byte": 19,
         "max_flashes_alone_in_1s": 0,
-        "median_lit_pixels": 0.0,
-        "quarter_above_20": 0.0,
-        "seconds": 0.0
-      },
-      "Pitch tunnel": {
-        "flashes_alone": 0,
-        "max_byte": 31,
-        "max_flashes_alone_in_1s": 0,
-        "median_lit_pixels": 140.0,
+        "median_lit_pixels": 106.0,
         "quarter_above_20": 0.0,
         "seconds": 6.85
       },
