@@ -23,6 +23,7 @@
 #include "audio/transport.h"
 #include "core/timebase.h"
 #include "io/label_editor.h"
+#include "link/listener.h"
 #include "ml/student.h"
 
 #include <array>
@@ -142,6 +143,12 @@ class Session {
     std::shared_ptr<const LiveInput> live_input() const { return live_.load(); }
     bool live_available() const { return student_model_ != nullptr; }
 
+    // Follow mode, case A (link/listener.h FollowShow): the lead deck's matched file the show
+    // renders from at the deck's position, set by the Follow panel; null: the show as without
+    // follow mode. Any thread may read it (the show thread's playhead).
+    void set_follow_show(std::shared_ptr<const FollowShow> show) { follow_show_.store(show); }
+    std::shared_ptr<const FollowShow> follow_show() const { return follow_show_.load(); }
+
     void set_loop(const LoopRegion &loop); // Also sends it to the transport.
     const LoopRegion &loop() const { return loop_; }
 
@@ -161,6 +168,7 @@ class Session {
     static std::shared_ptr<const StudentModel> load_student_model();
     std::shared_ptr<LiveInput> live_owner_; // GUI thread only.
     std::atomic<std::shared_ptr<const LiveInput>> live_;
+    std::atomic<std::shared_ptr<const FollowShow>> follow_show_;
     std::shared_ptr<const LoadedTrack> track_;
     std::future<LoadResult> loading_;
     bool play_when_loaded_ = false;

@@ -272,6 +272,9 @@ int main() {
         psyight::PreviewView preview_view(session, project);
         if (capture) {
             preview_view.set_rig_view(capture->view);
+            if (!capture->follow_replay.empty()) {
+                preview_view.start_follow_replay(capture->follow_replay);
+            }
         }
         psyight::LabellingView labelling_view(session);
         psyight::RigView rig_view(project);

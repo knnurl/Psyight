@@ -63,6 +63,8 @@ parse_capture_args(const std::vector<std::filesystem::path> &args) {
             c.frames = std::atoi(a[++i].c_str());
         } else if (a[i] == "--view" && has_value) {
             c.view = a[++i];
+        } else if (a[i] == "--follow-replay" && has_value) {
+            c.follow_replay = args[++i];
         } else {
             return Result<CaptureArgs>(Error{"capture: unexpected argument " + a[i]});
         }

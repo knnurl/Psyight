@@ -70,7 +70,7 @@ add_library(psyight_lib STATIC src/core/params.cpp src/core/pitch.cpp src/io/lab
                                src/engine/scene.cpp src/engine/rig_templates.cpp src/engine/strip_edit.cpp src/engine/presets.cpp src/engine/limiters.cpp
                                src/engine/automation.cpp src/engine/modulation.cpp
                                src/engine/effect_spec.cpp src/engine/space.cpp
-                               src/engine/pattern_effects.cpp src/engine/hex_effects.cpp src/engine/hex2_effects.cpp src/engine/post.cpp src/link/packet.cpp src/link/prodjlink.cpp src/link/tcnet.cpp src/link/decks.cpp src/link/link_grid.cpp src/link/follow.cpp src/link/bridge_client.cpp src/link/track_match.cpp src/link/follow_core.cpp src/link/follow_analysis.cpp src/engine/shape.cpp src/engine/aurora.cpp src/engine/variations.cpp
+                               src/engine/pattern_effects.cpp src/engine/hex_effects.cpp src/engine/hex2_effects.cpp src/engine/post.cpp src/link/packet.cpp src/link/prodjlink.cpp src/link/tcnet.cpp src/link/decks.cpp src/link/link_grid.cpp src/link/follow.cpp src/link/bridge_client.cpp src/link/track_match.cpp src/link/follow_core.cpp src/link/follow_analysis.cpp src/link/listener_win32.cpp src/engine/shape.cpp src/engine/aurora.cpp src/engine/variations.cpp
                                src/io/text_file.cpp src/io/session_record.cpp
                                src/output/recorder.cpp src/analysis/student_data.cpp
                                src/io/project.cpp
@@ -102,7 +102,7 @@ add_executable(psyight src/main.cpp src/gui/frame_pacing_win32.cpp src/gui/comma
                        src/gui/scoring_view.cpp src/gui/log_view.cpp src/io/midi_input.cpp
                        src/gui/crash_guard_win32.cpp src/gui/capture.cpp src/gui/theme.cpp
                        src/gui/file_dialog_win32.cpp src/gui/settings_view.cpp
-                       src/gui/colormaps.cpp src/gui/widgets.cpp src/gui/status_bar.cpp src/gui/setup_assistant.cpp
+                       src/gui/colormaps.cpp src/gui/widgets.cpp src/gui/follow_view.cpp src/gui/status_bar.cpp src/gui/setup_assistant.cpp
                        src/gui/psyight.rc)
 target_include_directories(psyight PRIVATE src)
 # A windowed program: no console window of its own (main stays the entry point); started from a
@@ -208,7 +208,7 @@ add_executable(psyight_tests tests/test_main.cpp tests/dependency_smoke_test.cpp
                              tests/svg_rig_test.cpp tests/dxf_rig_test.cpp
                              tests/rig_export_test.cpp tests/strip_edit_test.cpp tests/joints_test.cpp
                              tests/hex_effects_test.cpp
-                             tests/show_golden_test.cpp tests/shape_test.cpp tests/presets_golden_test.cpp tests/hex2_effects_test.cpp tests/cagan_effects_test.cpp tests/inputs_golden_test.cpp tests/post_test.cpp tests/link_test.cpp tests/link_grid_test.cpp tests/follow_test.cpp tests/tcnet_test.cpp tests/track_match_test.cpp
+                             tests/show_golden_test.cpp tests/shape_test.cpp tests/presets_golden_test.cpp tests/hex2_effects_test.cpp tests/cagan_effects_test.cpp tests/inputs_golden_test.cpp tests/post_test.cpp tests/link_test.cpp tests/link_grid_test.cpp tests/follow_test.cpp tests/tcnet_test.cpp tests/track_match_test.cpp tests/follow_app_test.cpp
                              tests/build_kit_test.cpp
                              ../firmware/node-f767/src/core/protocol.c
                              ../firmware/node-f767/src/core/node_core.c
