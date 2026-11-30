@@ -14,6 +14,7 @@
 // track or its analysis changes.
 #pragma once
 
+#include "gui/follow_view.h"
 #include "gui/project_state.h"
 #include "gui/session.h"
 #include "gui/stage_canvas.h"
@@ -77,6 +78,8 @@ class PreviewView {
     void set_test_pattern(const TestPattern &pattern);
     bool test_allowed() const { return ladder_ <= Ladder::preview; }
     std::shared_ptr<const ShowFrame> latest_frame() const { return show_.latest(); }
+    // Capture mode's --follow-replay: Show > Follow replaying a link log.
+    void start_follow_replay(const std::filesystem::path &log) { follow_.start_replay(log); }
     // The strip under the mouse in the preview (-1: none), and the one to outline from elsewhere
     // (the Rig tab's hovered row).
     int hovered_strip() const { return hovered_strip_; }
@@ -213,7 +216,8 @@ class PreviewView {
     std::int64_t rate_index_ = -1;
     double measured_fps_ = 0.0;
     bool keys_enabled_ = true;
-    ShowThread show_; // Last, so it is joined first on destruction.
+    FollowView follow_{session_, project_}; // Show > Follow.
+    ShowThread show_;                       // Last, so it is joined first on destruction.
 };
 
 } // namespace psyight

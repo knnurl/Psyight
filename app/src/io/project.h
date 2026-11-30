@@ -60,6 +60,16 @@ struct RigSource {
     bool locked = false;
 };
 
+// Follow mode (docs/PLAN_FOLLOW_MODE.md): the booth's wiring and the operator's trim, saved with
+// the show as the "follow" key only when changed (older projects and recordings read the same).
+struct FollowSettings {
+    // The player each mixer channel carries (channel n: index n - 1; 0: none). Six, as
+    // link/decks.h kMaxDecks.
+    std::array<int, 6> channel_player{1, 2, 3, 4, 5, 6};
+    double trim_ms = 0.0; // Added to the measured audio delay (positive: the lights later).
+    bool operator==(const FollowSettings &) const = default;
+};
+
 struct Project {
     std::vector<ProjectStrip> strips;
     RigSource rig_source;
@@ -80,6 +90,7 @@ struct Project {
     std::array<double, kMacroCount> macro_values{};
     std::array<std::string, kMacroCount> macro_names{}; // Empty: "Macro n".
     std::string show_pack; // The show pack last loaded (apply_show_pack); empty: none.
+    FollowSettings follow;
 };
 
 // "Macro n" (from 1) unless the project names it.

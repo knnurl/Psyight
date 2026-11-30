@@ -60,6 +60,7 @@ Result<void> LiveInput::start(const CaptureOptions &capture, const LiveParams &p
         return r;
     }
     state_.store(analyser_.state());
+    link_.store(LinkGrid{});
     delay_ms_.store(0.0);
     load_.store(0.0);
     filled_.store(0);
@@ -198,6 +199,7 @@ void LiveInput::run() {
         if (commanded) {
             state_.store(analyser_.state());
         }
+        analyser_.set_link(link_.load()); // Follow mode's grid; invalid without it.
         // Dropped samples become silence, so the analysis keeps the capture clock.
         const long long dropped = capture_.dropped();
         for (long long missing = dropped - dropped_seen; missing > 0;) {

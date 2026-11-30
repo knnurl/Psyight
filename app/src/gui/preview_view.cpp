@@ -55,6 +55,18 @@ PreviewView::PreviewView(Session &session, ProjectState &project)
           const double now_s =
               std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
                   .count();
+          // Follow mode, case A: the lead deck's position in its matched file, less the audio
+          // delay and trim (link/listener.h FollowShow), at the file's analysis rate.
+          if (const std::shared_ptr<const FollowShow> follow = session.follow_show();
+              follow != nullptr && follow->listener != nullptr && follow->analysis != nullptr &&
+              follow->deck >= 1 && follow->deck <= kMaxDecks) {
+              const DeckClock deck =
+                  follow->listener->deck_clocks()[static_cast<size_t>(follow->deck - 1)];
+              const int sr = follow->analysis->sample_rate_hz;
+              const double track_s = deck_clock_s(deck, steady_now_ns()) - follow->offset_s;
+              return clock.update(now_s, seconds_to_samples(std::max(0.0, track_s), sr),
+                                  deck.playing ? sr * (1.0 + deck.pitch) : 0.0);
+          }
           if (const std::shared_ptr<const LiveInput> live = session.live_input(); live) {
               return clock.update(now_s, live->now(), live->sample_rate_hz());
           }
@@ -307,13 +319,25 @@ void PreviewView::pick_scene(int scene) {
 void PreviewView::sync_config() {
     std::shared_ptr<const TrackAnalysis> analysis =
         session_.has_track() ? session_.track().track_analysis : nullptr;
-    const Grid grid = session_.grid();
+    Grid grid = session_.grid();
     std::shared_ptr<const LiveInput> live = session_.live_input();
-    const int sample_rate_hz = live != nullptr        ? live->sample_rate_hz()
-                               : session_.has_track() ? session_.track().sample_rate_hz
-                                                      : 48000;
-    dirty_ |= live != config_.live;
+    int sample_rate_hz = live != nullptr        ? live->sample_rate_hz()
+                         : session_.has_track() ? session_.track().sample_rate_hz
+                                                : 48000;
     std::shared_ptr<const SectionTimeline> sections = session_.edited_sections();
+    // Follow mode, case A: the lead deck's file in place of the player's track and live mode.
+    if (const std::shared_ptr<const FollowShow> follow = session_.follow_show();
+        follow != nullptr && follow->analysis != nullptr) {
+        analysis = follow->analysis;
+        grid = follow->grid;
+        live = nullptr;
+        sections = follow->sections;
+        sample_rate_hz = follow->analysis->sample_rate_hz;
+    }
+    const double crossfade_s = follow_.on() ? FollowView::kSourceCrossfadeS : 0.0;
+    dirty_ |= crossfade_s != config_.source_crossfade_s;
+    config_.source_crossfade_s = crossfade_s;
+    dirty_ |= live != config_.live;
     dirty_ |= sections != config_.sections;
     dirty_ |= analysis != config_.analysis || grid.bpm != config_.grid.bpm ||
               grid.first_downbeat != config_.grid.first_downbeat ||
@@ -359,14 +383,16 @@ void PreviewView::sync_config() {
 
 void PreviewView::draw(bool stage) {
     stage_ = stage;
+    follow_.update(); // The show's source in follow mode, before the config is built.
     sync_config();
     ImGui::Begin("Show");
     const std::shared_ptr<const ShowFrame> frame = show_.latest();
     draw_live();
     draw_midi();
+    follow_.draw();
     const bool live = config_.live != nullptr;
-    if (!live &&
-        (!session_.has_track() || session_.track().track_analysis == nullptr || frame == nullptr)) {
+    // config_.analysis is the loaded track's (or, following, the lead deck's file's).
+    if (!live && (config_.analysis == nullptr || frame == nullptr)) {
         const char *message =
             session_.has_track() ? "No analysis (no tempo found)." : "No track loaded.";
         ImGui::TextUnformatted(message);

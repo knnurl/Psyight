@@ -210,3 +210,21 @@ Bindings are saved with the project, and the controller reconnects on the next s
 ## Recording a show
 
 Record (top bar) writes the session to `recordings/<date and time>/`: frames, parameter changes and events. `psyight_replay` replays it to check that the show reproduces exactly.
+
+## Following the DJ's decks (Show > Follow)
+
+With CDJs and a DJM on a network, the show can follow the decks: the lead deck's tempo, phase and downbeat, the start of each new track, and, when this laptop has the playing track's file, the whole track's analysis ahead of the music. Off by default.
+
+1. Cable the laptop to the booth's switch. Quit rekordbox and AnyDesk if the Network list says they hold a port (they can share, but a program that takes a port alone keeps packets from Psyight).
+2. For names and playheads, run AlphaTheta's PRO DJ LINK Bridge on this laptop: in Windows Firewall allow it (a cancelled prompt leaves two Block rules), and in its TCNET tab set INTERFACE to the wired adapter. Start the Bridge before choosing it as the source: Psyight shares the ports, but a program started after it that does not share them may fail to open them (not yet tried with the Bridge).
+3. Show > Follow > Source:
+   - **Pro DJ Link only (passive):** listens, sends nothing. Gives each deck's beats (tempo, downbeat) and the mixer's on-air flags; no track names and no playheads (the CDJ-3000s here sent no positions to a listener).
+   - **PRO DJ LINK Bridge on this laptop:** also listens to the Bridge, and sends to it alone (an opt-in once a second and requests for each track's title and artist), never to the booth network. Gives each deck's state, track, title, artist, playhead and pitch.
+   - **Replay a log:** plays a saved log (type its path in "Log to replay"), for rehearsal.
+   "Log the link to data/djlink" saves every packet for `psyight_follow_check`.
+4. Start the live input (Show > Live input, the mixer's master) as for a live set. With it running, the lead deck's beats become live mode's beat ("Link grid: from deck n, live mode following"), the kicks heard measure the audio delay, and a deck whose grid the DJ never fixed falls back to live mode's own beat ("disagrees").
+5. **Mixer channels:** set which player each channel carries (in our booth channel 1 is player 4 and channel 2 player 2). Saved with the project. The lead deck is the one on air; in a blend the lead stays until it goes off air; **Lead deck** forces one.
+6. **Matched files:** when the Bridge names a track, the Library (its folders and index) is searched for it. Each deck lists its candidates: "likely" (one file), "ambiguous" (two or more; "copies of one recording" when they are the same length, then the first is followed), "confirmed" (the kicks heard agree with one file only) or "pinned". The first three candidates are analysed in the background, as file mode would (6 to 8 s a track, 20 to 60 s with stems). Once the lead deck's file is analysed and usable, the show renders from that file at the deck's position: builds, drops and section ends are known ahead, as when you play the file. Press **Pin** beside a candidate to follow that file for this track for the rest of the session; **Unpin** to let the matching choose again.
+7. **Audio delay and trim:** with the live input on, the kicks heard measure how late the room hears the music after the deck's position; the show subtracts it. **Trim** adds to it (positive: the lights later). Two copies of one track can start up to 0.1 s apart, so trust a copy once its delay is measured.
+
+When the lead deck's file is not on the laptop (or not yet analysed), the show runs as it would without follow mode: live mode, on the link's beat while the live input runs. Switching between the file and live mode crosses over in a second.

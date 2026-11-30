@@ -40,11 +40,18 @@ std::string link_packet_line(const LinkPacket &packet) {
         hex.push_back(kHex[b >> 4]);
         hex.push_back(kHex[b & 15]);
     }
-    const nlohmann::json j = {{"t_ns", packet.t_ns},
-                              {"utc", packet.utc},
-                              {"port", packet.port},
-                              {"src", packet.src},
-                              {"hex", hex}};
+    nlohmann::json j = {{"t_ns", packet.t_ns}, {"utc", packet.utc}, {"hex", hex}};
+    if (packet.port == kListenerPort) {
+        j["port"] = "listener";
+    } else {
+        j["port"] = packet.port;
+    }
+    if (packet.sent) {
+        j["dir"] = "out";
+        j["dst"] = packet.src;
+    } else {
+        j["src"] = packet.src;
+    }
     return j.dump() + "\n";
 }
 
@@ -54,8 +61,17 @@ Result<LinkPacket> parse_link_packet_line(std::string_view line) {
         LinkPacket p;
         p.t_ns = j.at("t_ns").get<std::int64_t>();
         p.utc = j.value("utc", "");
-        p.port = j.at("port").get<int>();
-        p.src = j.value("src", "");
+        const nlohmann::json &port = j.at("port");
+        if (port.is_string()) {
+            if (port.get<std::string>() != "listener") {
+                return Error{"unknown port " + port.get<std::string>()};
+            }
+            p.port = kListenerPort;
+        } else {
+            p.port = port.get<int>();
+        }
+        p.sent = j.value("dir", "in") == "out";
+        p.src = j.value(p.sent ? "dst" : "src", "");
         const std::string hex = j.at("hex").get<std::string>();
         if (hex.size() % 2 != 0) {
             return Error{"odd hex length"};
