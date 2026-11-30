@@ -4,6 +4,7 @@
 
 #include "analysis/live_analysis.h"
 #include "audio/audio_file.h"
+#include "audio/capture_guard.h"
 #include "audio/live_input.h"
 #include "engine/inputs.h"
 
@@ -16,6 +17,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <random>
 #include <string>
 #include <thread>
@@ -437,6 +439,164 @@ TEST_CASE("live input: capture and analysis threads run at real-time pace (null 
     CHECK_FALSE(state.tempo_known); // Silence: no kicks.
     live.stop();
     CHECK_FALSE(live.running());
+}
+
+namespace {
+
+// Drives a CaptureGuard with a device delivering 480-sample callbacks at `rate(t_s)` samples a
+// second (0: nothing), ticking every 2 ms like the analysis thread, for `seconds`. Returns the
+// times (s) the guard asked for a reopen; each is followed by reopened().
+std::vector<double> guard_run(CaptureGuard &guard, double seconds,
+                              const std::function<double(double)> &rate,
+                              std::vector<SampleIndex> *deficits = nullptr) {
+    std::vector<double> reopens;
+    double owed = 0.0;
+    SampleIndex delivered = 0;
+    for (std::int64_t t_ns = 0; t_ns < static_cast<std::int64_t>(seconds * 1e9);
+         t_ns += 2'000'000) {
+        const double t_s = static_cast<double>(t_ns) * 1e-9;
+        owed += rate(t_s) * 0.002;
+        while (owed >= 480.0) { // Whole device periods only, as WASAPI delivers them.
+            delivered += 480;
+            owed -= 480.0;
+        }
+        if (guard.update(t_ns, delivered) != CaptureFault::none) {
+            reopens.push_back(t_s);
+            if (deficits != nullptr) {
+                deficits->push_back(guard.deficit());
+            }
+            guard.reopened(t_ns, delivered);
+        }
+    }
+    return reopens;
+}
+
+} // namespace
+
+TEST_CASE("capture guard: a healthy device, with jitter and a stall it makes up, is left alone") {
+    CaptureGuard guard(kRate);
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> jitter(-0.005, 0.005);
+    CHECK(guard_run(guard, 120.0, [&](double) { return kRate * (1.0 + jitter(rng)); }).empty());
+    CHECK(guard.last_ratio() == doctest::Approx(1.0).epsilon(0.02));
+    // A 300 ms stall, then the backlog at once: one short window at most, made up by the next.
+    CaptureGuard stalled(kRate);
+    CHECK(guard_run(stalled, 30.0, [](double t) {
+              return t >= 9.9 && t < 10.2 ? 0.0 : t >= 10.2 && t < 10.5 ? 2.0 * kRate : kRate;
+          }).empty());
+}
+
+TEST_CASE("capture guard: the DJM-A9's fault (43,100 samples a second) reopens within 6 s") {
+    // Measured 2026-11-30 in three recordings: from one moment on, 43,100 to 43,500 a second.
+    CaptureGuard guard(kRate);
+    std::vector<SampleIndex> deficits;
+    const std::vector<double> reopens = guard_run(
+        guard, 60.0, [](double t) { return t >= 20.0 ? 43100.0 : static_cast<double>(kRate); },
+        &deficits);
+    REQUIRE_FALSE(reopens.empty());
+    CHECK(reopens.front() > 20.0);
+    CHECK(reopens.front() < 26.0);
+    // What the short windows lacked: about 10% of the seconds they span (2 to 4 s).
+    CHECK(deficits.front() > static_cast<SampleIndex>(0.08 * kRate * 2.0));
+    CHECK(deficits.front() < static_cast<SampleIndex>(0.12 * kRate * 4.0));
+    // Still faulty: reopened again, never sooner than the last wait (two short windows, 4 s, at
+    // first, then the back-off), the waits growing.
+    REQUIRE(reopens.size() >= 4);
+    for (size_t i = 2; i < reopens.size(); ++i) {
+        CHECK(reopens[i] - reopens[i - 1] >= reopens[i - 1] - reopens[i - 2] - 0.01);
+    }
+    CHECK(reopens.back() - reopens[reopens.size() - 2] > reopens[1] - reopens[0] + 1.0);
+    // Once a reopen cures it, no more reopens.
+    CaptureGuard cured(kRate);
+    double cured_at = 1e9;
+    const std::vector<double> once = guard_run(cured, 60.0, [&](double t) {
+        return t >= 20.0 && t < cured_at ? 43100.0 : static_cast<double>(kRate);
+    });
+    REQUIRE_FALSE(once.empty());
+    cured_at = once.front();
+    CaptureGuard again(kRate);
+    CHECK(guard_run(again, 60.0, [&](double t) {
+              return t >= 20.0 && t < cured_at ? 43100.0 : static_cast<double>(kRate);
+          }).size() == 1);
+}
+
+TEST_CASE(
+    "capture guard: a device gone (unplugged, the laptop's USB off) is retried, backing off") {
+    CaptureGuard guard(kRate);
+    const std::vector<double> reopens =
+        guard_run(guard, 120.0, [](double t) { return t < 10.0 ? kRate : 0.0; });
+    REQUIRE(reopens.size() >= 4);
+    CHECK(reopens[0] == doctest::Approx(12.0).epsilon(0.01)); // 2 s without samples.
+    CHECK(reopens[1] - reopens[0] == doctest::Approx(2.0).epsilon(0.02));
+    CHECK(reopens[2] - reopens[1] == doctest::Approx(4.0).epsilon(0.02));
+    CHECK(reopens[3] - reopens[2] == doctest::Approx(8.0).epsilon(0.02));
+    for (size_t i = 1; i < reopens.size(); ++i) {
+        CHECK(reopens[i] - reopens[i - 1] <= 30.0 + 1e-6);
+    }
+}
+
+TEST_CASE("capture: restart reopens the device, the clock carries on (null backend)") {
+    Capture capture;
+    CaptureOptions options;
+    options.null_backend = true;
+    REQUIRE(capture.open(options).ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const SampleIndex before = capture.captured();
+    CHECK(before > 0);
+    REQUIRE(capture.restart().ok());
+    CHECK(capture.captured() >= before);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(capture.captured() > before + kRate / 20);
+    CHECK(capture.device_period_frames() > 0);
+    capture.close();
+    // A file source has no device to reopen.
+    CHECK_FALSE(capture.restart().ok());
+}
+
+// On real hardware, skipped in CI: an input device (PSYIGHT_TEST_INPUT names it, e.g.
+// "Microphone (2- DJM-A9)"; unset: the default) reopened three times while capturing. Capture
+// only, nothing is played.
+//   psyight_tests -tc="capture: restart on a real input*" --no-skip
+TEST_CASE("capture: restart on a real input device keeps the clock" * doctest::skip()) {
+    Capture capture;
+    CaptureOptions options;
+    options.source = CaptureSource::input;
+    char *name = nullptr;
+    size_t length = 0;
+    if (_dupenv_s(&name, &length, "PSYIGHT_TEST_INPUT") == 0 && name != nullptr) {
+        options.device_name = name;
+    }
+    std::free(name);
+    REQUIRE(capture.open(options).ok());
+    const auto start = std::chrono::steady_clock::now();
+    std::vector<float> sink(1 << 16);
+    const auto drain_for = [&](int ms) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (std::chrono::steady_clock::now() < until) {
+            while (capture.read(sink) > 0) {
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    };
+    drain_for(500);
+    for (int i = 0; i < 3; ++i) {
+        const SampleIndex before = capture.captured();
+        const auto t0 = std::chrono::steady_clock::now();
+        REQUIRE(capture.restart().ok());
+        const double took_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
+                .count();
+        drain_for(500);
+        MESSAGE("restart " << i + 1 << " took " << took_ms << " ms; captured " << before << " -> "
+                           << capture.captured());
+        CHECK(capture.captured() > before + kRate / 4);
+    }
+    const double elapsed_s =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    MESSAGE("captured " << static_cast<double>(capture.captured()) / kRate << " s in " << elapsed_s
+                        << " s, " << capture.dropped() << " dropped");
+    CHECK(capture.dropped() == 0);
+    capture.close();
 }
 
 TEST_CASE("live: the input gain brings a quiet input to the trained level, holds through silence") {

@@ -27,6 +27,10 @@ struct Capture::Impl {
     ma_device device{};
     bool context_ready = false;
     bool device_ready = false;
+    // What the device opens with, kept for restart().
+    CaptureOptions options;
+    bool own_channels = false;
+    ma_uint32 channels = 0; // 0 at the first open: the device's own.
     // CaptureSource::file.
     std::vector<float> file;
     std::atomic<bool> stop{false};
@@ -153,14 +157,43 @@ Result<void> Capture::open(const CaptureOptions &options) {
     }
     impl_->context_ready = true;
 
+    impl_->options = options;
+    impl_->own_channels = options.source == CaptureSource::input && !options.null_backend;
+    if (Result<void> r = init_device(); !r) {
+        close();
+        return r;
+    }
+    channels_ = std::max(1, static_cast<int>(impl_->device.capture.channels));
+    if (impl_->own_channels && options.first_channel >= 0) {
+        if (options.first_channel >= channels_) {
+            const int channels = channels_;
+            close();
+            return Error{"audio input: channel " + std::to_string(options.first_channel + 1) +
+                         " chosen, the device has " + std::to_string(channels)};
+        }
+        first_channel_ = options.first_channel;
+        mixed_channels_ = std::min(2, channels_ - first_channel_);
+    } else {
+        first_channel_ = 0;
+        mixed_channels_ = channels_;
+    }
+    impl_->channels = static_cast<ma_uint32>(channels_); // A restart keeps the layout.
+    if (const ma_result r = ma_device_start(&impl_->device); r != MA_SUCCESS) {
+        close();
+        return Error{std::string("audio start: ") + ma_result_description(r)};
+    }
+    return {};
+}
+
+Result<void> Capture::init_device() {
+    const CaptureOptions &options = impl_->options;
     const bool loopback = options.source == CaptureSource::loopback && !options.null_backend;
     ma_device_config config =
         ma_device_config_init(loopback ? ma_device_type_loopback : ma_device_type_capture);
     config.capture.format = ma_format_f32;
     // An input device delivers its own channels (mixed in on_audio, so a pair can be chosen);
     // miniaudio mixes loopback down.
-    const bool own_channels = options.source == CaptureSource::input && !options.null_backend;
-    config.capture.channels = own_channels ? 0 : 1;
+    config.capture.channels = impl_->own_channels ? impl_->channels : 1;
     config.sampleRate = static_cast<ma_uint32>(options.sample_rate_hz);
     config.dataCallback = &Capture::audio_callback;
     config.pUserData = this;
@@ -182,34 +215,35 @@ Result<void> Capture::open(const CaptureOptions &options) {
             }
         }
         if (!found) {
-            close();
             return Error{"no input device named \"" + options.device_name + "\""};
         }
         config.capture.pDeviceID = &chosen;
     }
     const ma_result device_result = ma_device_init(&impl_->context, &config, &impl_->device);
     if (device_result != MA_SUCCESS) {
-        close();
         return Error{std::string(loopback ? "loopback capture: " : "audio input: ") +
                      ma_result_description(device_result)};
     }
     impl_->device_ready = true;
-    channels_ = std::max(1, static_cast<int>(impl_->device.capture.channels));
-    if (own_channels && options.first_channel >= 0) {
-        if (options.first_channel >= channels_) {
-            const int channels = channels_;
-            close();
-            return Error{"audio input: channel " + std::to_string(options.first_channel + 1) +
-                         " chosen, the device has " + std::to_string(channels)};
-        }
-        first_channel_ = options.first_channel;
-        mixed_channels_ = std::min(2, channels_ - first_channel_);
-    } else {
-        first_channel_ = 0;
-        mixed_channels_ = channels_;
+    period_frames_.store(static_cast<int>(impl_->device.capture.internalPeriodSizeInFrames),
+                         std::memory_order_release);
+    return {};
+}
+
+Result<void> Capture::restart() {
+    if (!impl_ || !impl_->context_ready || impl_->feeder.joinable()) {
+        return Error{"capture: no device to restart"};
+    }
+    if (impl_->device_ready) {
+        ma_device_uninit(&impl_->device); // Stops the device and joins its thread.
+        impl_->device_ready = false;
+    }
+    if (Result<void> r = init_device(); !r) {
+        return r;
     }
     if (const ma_result r = ma_device_start(&impl_->device); r != MA_SUCCESS) {
-        close();
+        ma_device_uninit(&impl_->device);
+        impl_->device_ready = false;
         return Error{std::string("audio start: ") + ma_result_description(r)};
     }
     return {};
@@ -238,9 +272,7 @@ int Capture::device_period_frames() const {
     if (impl_ && impl_->feeder.joinable()) {
         return sample_rate_hz_ / 100;
     }
-    return impl_ && impl_->device_ready
-               ? static_cast<int>(impl_->device.capture.internalPeriodSizeInFrames)
-               : 0;
+    return impl_ ? period_frames_.load(std::memory_order_acquire) : 0;
 }
 
 size_t Capture::read(std::span<float> out) {

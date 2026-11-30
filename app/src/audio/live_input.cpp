@@ -66,6 +66,10 @@ Result<void> LiveInput::start(const CaptureOptions &capture, const LiveParams &p
     recorded_.store(0);
     record_dropped_.store(0);
     record_path_.clear();
+    reopens_.store(0);
+    last_fault_.store(CaptureFault::none);
+    input_lost_.store(false);
+    guarded_ = capture.source == CaptureSource::input && !capture.null_backend;
     if (!record.empty()) {
         std::error_code error;
         std::filesystem::create_directories(record.parent_path(), error);
@@ -126,6 +130,15 @@ void LiveInput::analyse(std::span<const float> samples) {
     }
 }
 
+void LiveInput::analyse_silence(SampleIndex samples, std::span<float> block) {
+    for (SampleIndex missing = samples; missing > 0;) {
+        const auto n = static_cast<size_t>(std::min<SampleIndex>(missing, block.size()));
+        std::fill(block.begin(), block.begin() + static_cast<std::ptrdiff_t>(n), 0.0f);
+        analyse(block.first(n));
+        missing -= static_cast<SampleIndex>(n);
+    }
+}
+
 void LiveInput::write_recording() {
     Recorder &r = *recorder_;
     auto next_clock = std::chrono::steady_clock::now();
@@ -164,6 +177,12 @@ void LiveInput::run() {
     auto wake = std::chrono::steady_clock::now();
     auto last_data = wake;
     SampleIndex gap_filled = 0; // Silence analysed since the last samples arrived.
+    CaptureGuard guard(capture_.sample_rate_hz());
+    const auto steady_ns = [] {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    };
     while (!stop_) {
         wake += kWake;
         sleep_until_precise(wake);
@@ -192,6 +211,22 @@ void LiveInput::run() {
         for (size_t n = capture_.read(block); n > 0; n = capture_.read(block)) {
             analyse(std::span(block).first(n));
             any = true;
+        }
+        if (guarded_) {
+            if (const CaptureFault fault = guard.update(steady_ns(), capture_.captured());
+                fault != CaptureFault::none) {
+                // Silence for what the short windows lacked, so the clock keeps real time; the
+                // time the reopen takes is filled as any gap is, below.
+                const SampleIndex deficit =
+                    fault == CaptureFault::short_delivery ? guard.deficit() : 0;
+                analyse_silence(deficit, block);
+                filled_.fetch_add(deficit, std::memory_order_acq_rel);
+                const bool reopened = capture_.restart().ok();
+                guard.reopened(steady_ns(), capture_.captured());
+                last_fault_.store(fault, std::memory_order_release);
+                input_lost_.store(!reopened, std::memory_order_release);
+                reopens_.fetch_add(1, std::memory_order_acq_rel);
+            }
         }
         if (any) {
             last_data = started;

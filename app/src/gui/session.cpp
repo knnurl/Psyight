@@ -242,6 +242,7 @@ Result<void> Session::start_live(const CaptureOptions &options,
     }
     transport_.pause();
     live_owner_ = live;
+    live_reopens_logged_ = 0;
     live_.store(live);
     spdlog::info("Live input started ({}{}){}",
                  options.source == CaptureSource::loopback ? std::string("loopback")
@@ -401,6 +402,14 @@ void Session::reanalyse(AnalysisSource source) {
 }
 
 void Session::update() {
+    if (live_owner_ != nullptr && live_owner_->input_reopens() != live_reopens_logged_) {
+        live_reopens_logged_ = live_owner_->input_reopens();
+        spdlog::warn("Live input reopened ({} so far): {}{}", live_reopens_logged_,
+                     live_owner_->last_input_fault() == CaptureFault::silent
+                         ? "no samples for 2 s"
+                         : "the device delivered too few samples",
+                     live_owner_->input_lost() ? "; the device is gone, retrying" : "");
+    }
     if (reanalysis_.valid() &&
         reanalysis_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         Result<TrackAnalysis> analysis = reanalysis_.get();

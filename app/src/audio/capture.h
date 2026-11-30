@@ -8,6 +8,7 @@
 // clock; one consumer thread reads them. The callback never allocates, locks or logs; when the
 // ring is full it drops samples and counts them. The capture clock (samples captured since open)
 // is the master clock in live mode (SPEC 4.1). Latency: one device period of buffering.
+// restart() reopens the device (audio/capture_guard.h says when) and the clock carries on.
 #pragma once
 
 #include "core/result.h"
@@ -60,6 +61,11 @@ class Capture {
 
     Result<void> open(const CaptureOptions &options);
     void close();
+    // Closes and reopens the device (an input or loopback; not a file), by name again (a device
+    // plugged back in gets a new id), with the same channels. The ring, the clock and the counts
+    // carry on. Called by the consumer thread; blocks while the device stops and starts. On an
+    // error (the device is gone) it stays closed until a later restart() succeeds.
+    Result<void> restart();
     bool is_open() const;
 
     // Input device names (for CaptureSource::input). Loopback uses the default output device.
@@ -96,7 +102,10 @@ class Capture {
                                unsigned int frame_count);
 
     std::unique_ptr<Impl> impl_;
-    SpscQueue<float> ring_{1 << 17}; // 2.7 s at 48 kHz.
+    Result<void> init_device();
+
+    SpscQueue<float> ring_{1 << 17};    // 2.7 s at 48 kHz.
+    std::atomic<int> period_frames_{0}; // The open device's period (read by other threads).
     int sample_rate_hz_ = 48000;
     // Set before the device starts, read by its callback.
     int channels_ = 1;

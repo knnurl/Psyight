@@ -18,10 +18,15 @@
 // (no file I/O there) and, once a second, writes "<name>.clock.csv": the live clock beside the
 // steady clock in ns (QueryPerformanceCounter on Windows, as Python's time.perf_counter_ns) and
 // UTC, to line the audio up with other logs (tools/python/djlink_log.py).
+//
+// Input devices are watched (audio/capture_guard.h): one that delivers too few samples, or none,
+// is reopened by the analysis thread, the samples it lacked analysed and recorded as silence, so
+// the live clock and the recording keep real time. Counted and published for the GUI and the log.
 #pragma once
 
 #include "analysis/live_analysis.h"
 #include "audio/capture.h"
+#include "audio/capture_guard.h"
 #include "core/seqlock.h"
 #include "ml/student.h"
 
@@ -63,6 +68,12 @@ class LiveInput {
     int channels() const { return capture_.channels(); }
     float channel_level(int c) const { return capture_.channel_peak(c); }
 
+    // Input device reopens since start, the fault behind the last, and whether the last reopen
+    // failed (the device is gone; it is retried).
+    int input_reopens() const { return reopens_.load(std::memory_order_acquire); }
+    CaptureFault last_input_fault() const { return last_fault_.load(std::memory_order_acquire); }
+    bool input_lost() const { return input_lost_.load(std::memory_order_acquire); }
+
     // The recording (empty path: none), seconds written, and samples it lost (the ring full).
     const std::filesystem::path &recording() const { return record_path_; }
     double recorded_s() const {
@@ -73,6 +84,7 @@ class LiveInput {
   private:
     void run();
     void analyse(std::span<const float> samples);
+    void analyse_silence(SampleIndex samples, std::span<float> block);
     void write_recording();
 
     struct Recorder;
@@ -87,6 +99,10 @@ class LiveInput {
     std::atomic<double> load_{0.0};
     std::atomic<bool> stop_{false};
     std::thread thread_;
+    bool guarded_ = false; // An input device: watched and reopened.
+    std::atomic<int> reopens_{0};
+    std::atomic<CaptureFault> last_fault_{CaptureFault::none};
+    std::atomic<bool> input_lost_{false};
     // Recording: the analysis thread pushes into the recorder's ring, the writer thread pops.
     std::filesystem::path record_path_;
     std::unique_ptr<Recorder> recorder_;

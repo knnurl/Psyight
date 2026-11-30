@@ -610,6 +610,19 @@ void PreviewView::draw_live() {
         }
         mono_text("%s", levels.c_str());
     }
+    if (live->input_lost()) {
+        ImGui::TextColored(theme().danger,
+                           "Input device gone: retrying (the show runs on the clock)");
+    } else if (live->input_reopens() > 0) {
+        ImGui::TextColored(theme().warning, "Input reopened %d %s (last: %s)",
+                           live->input_reopens(), live->input_reopens() == 1 ? "time" : "times",
+                           live->last_input_fault() == CaptureFault::silent
+                               ? "no samples"
+                               : "too few samples, the audio was damaged");
+        ImGui::SetItemTooltip("The input delivered too few samples or none, so Psyight reopened "
+                              "it. The missing time is recorded as silence. If it keeps "
+                              "happening, check the USB cable, the port and the laptop's power.");
+    }
     if (!live->recording().empty()) {
         const double s_rec = live->recorded_s();
         mono_text("Recording %s: %d:%02d%s", path_to_utf8(live->recording()).c_str(),

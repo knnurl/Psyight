@@ -82,6 +82,8 @@ Every check line should be green; read every amber line:
 
 **Record** (beside Start): saves exactly what the analysis hears to `data/recordings/live-<time>.wav` (mono, 32-bit float) with a `.clock.csv` beside it (the live clock, the system's steady clock and UTC, once a second). `psyight_live_check <recording>` replays the run; the clock file lines it up with a `tools/python/djlink_log.py` log.
 
+**Input guard:** Psyight watches an input device (not loopback) while live mode runs. If the device delivers over 4% fewer samples than it should for two 2-second windows in a row, or none for 2 s, Psyight reopens it (about 0.1 s). The missing time is recorded as silence, so the recording and the show's clock keep real time. The Live panel then says "Input reopened n times", or in red "Input device gone: retrying" while it is unplugged; retries back off from 2 s to 30 s. The log has each reopen. Why: on 2026-11-29 the DJM-A9's USB input broke in every long recording (at 5:02, 20:03 and 53:55 on 2026-11-10): from then on it delivered about 10% fewer samples, chopped into music and near-silence, until it was stopped. A reopen cured it each time. Keep the laptop on mains, use a USB port on the laptop itself (no hub), and leave Windows' USB selective suspend off (Power Options, USB settings; turned off on this laptop 2026-11-30).
+
 Live mode needs the trained model in `data/m4/` and pauses the file. Its status line reads:
 
 - "Listening for a steady kick": no tempo yet.

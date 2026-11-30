@@ -160,6 +160,7 @@ class Session {
     std::shared_ptr<const StudentModel> student_model_ = load_student_model();
     static std::shared_ptr<const StudentModel> load_student_model();
     std::shared_ptr<LiveInput> live_owner_; // GUI thread only.
+    int live_reopens_logged_ = 0;           // The live input's reopens already in the log.
     std::atomic<std::shared_ptr<const LiveInput>> live_;
     std::shared_ptr<const LoadedTrack> track_;
     std::future<LoadResult> loading_;
