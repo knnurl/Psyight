@@ -64,7 +64,7 @@ const char *node_lane_pin(int lane);
 // Where lane `lane` leaves the 4-output node board (hardware/node-power-board): "DOUT1 (J11)" to
 // "DOUT4 (J14)" for lanes 0 to 3, "" for the rest (the board has four).
 const char *node_board_output(int lane);
-// A lane for the operator: "line 2: DOUT2 (J12), PD1 (CN9 pin 27)".
+// A lane for the operator: "line 2: DOUT2 (J12), PD1 (CN9 pin 27) or ESP32 GPIO4".
 std::string node_lane_label(int lane);
 
 // A lane's highest frame rate on the node (SPEC 12.3).

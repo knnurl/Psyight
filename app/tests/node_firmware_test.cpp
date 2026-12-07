@@ -849,7 +849,7 @@ TEST_CASE("node setup: the node outputs chosen, saved with the project, used in 
     for (size_t l = 0; l < std::min<size_t>(plan.lanes.size(), 3); ++l) {
         CHECK(plan.lanes[l].output == static_cast<int>(l) + 1);
     }
-    CHECK(node_lane_label(1) == "line 2: DOUT2 (J12), PD1 (CN9 pin 27)");
+    CHECK(node_lane_label(1) == "line 2: DOUT2 (J12), PD1 (CN9 pin 27) or ESP32 GPIO4");
     CHECK(node_lane_label(5) == "line 6: PD5 (CN9 pin 6)");
     // The commands leave lane 0 empty.
     const std::vector<std::string> commands = node_commands(plan, nullptr);

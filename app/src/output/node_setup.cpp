@@ -141,9 +141,15 @@ std::string node_lane_label(int lane) {
     if (lane < 0 || lane >= kNodeLanes) {
         return "no output";
     }
+    // The ESP32 node drives the board's four outputs from these (firmware/node-esp32/src/led.h).
+    static const int kEsp32Gpio[4] = {2, 4, 16, 17};
     const std::string board = node_board_output(lane);
-    return "line " + std::to_string(lane + 1) + ": " + (board.empty() ? "" : board + ", ") +
-           node_lane_pin(lane);
+    std::string label = "line " + std::to_string(lane + 1) + ": " +
+                        (board.empty() ? "" : board + ", ") + node_lane_pin(lane);
+    if (lane < 4) {
+        label += " or ESP32 GPIO" + std::to_string(kEsp32Gpio[lane]);
+    }
+    return label;
 }
 
 double node_lane_max_fps(int pixels) { return 1.0 / (std::max(0, pixels) * 30e-6 + 300e-6); }
