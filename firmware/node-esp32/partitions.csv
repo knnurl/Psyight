@@ -1,0 +1,9 @@
+# Two app slots for updates over the network (src/ota.h), on the 4 MB flash of an ESP32 DevKit.
+# NVS keeps the offset and size of ESP-IDF's default table (0x9000, 24 KB), so a node moving from
+# the single-app firmware keeps its settings and WiFi network. The first OTA-capable firmware
+# goes in over USB once; after that, pio run -e ota -t upload --upload-port <node address>.
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x6000
+otadata,  data, ota,     0xf000,   0x2000
+ota_0,    app,  ota_0,   0x20000,  0x1e0000
+ota_1,    app,  ota_1,   0x200000, 0x1e0000

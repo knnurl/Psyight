@@ -3,6 +3,6 @@
 # app's unit tests.
 set(CORE ${CMAKE_CURRENT_LIST_DIR}/../../node-f767/src/core)
 idf_component_register(
-    SRCS "main.c" "net.c" "wifi.c" "led.c" "config_store.c"
+    SRCS "main.c" "net.c" "wifi.c" "led.c" "ota.c" "config_store.c"
          "${CORE}/node_core.c" "${CORE}/node_config.c" "${CORE}/protocol.c"
     INCLUDE_DIRS "." "${CORE}")

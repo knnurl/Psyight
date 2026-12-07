@@ -8,3 +8,9 @@ CONFIG_ESP_TASK_WDT_PANIC=y
 # More receive buffers: a frame is several universes and a sync in one burst.
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=48
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=24
+# Updates over the network (src/ota.h): two app slots (partitions.csv) and the bootloader's
+# rollback, so a new image that crashes or loses the network goes back to the previous one.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

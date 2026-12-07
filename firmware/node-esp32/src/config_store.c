@@ -17,7 +17,7 @@ bool config_load(node_config *config, const uint8_t mac[6]) {
     }
     if (!ok) {
         node_config_defaults(config, mac);
-        /* One output, GPIO2: the default rig on lane 0 alone until the app sets this one up. */
+        /* Lane 0 (DOUT1, GPIO2) alone until the app sets this node up. */
         config->active_mask = 1;
     }
     return ok;
@@ -60,6 +60,29 @@ bool wifi_credentials_save(const wifi_credentials *wifi) {
     const bool ok = nvs_set_str(h, "wifi_ssid", wifi->ssid) == ESP_OK &&
                     nvs_set_str(h, "wifi_password", wifi->password) == ESP_OK &&
                     nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+
+void ota_password_load(char *password, size_t capacity) {
+    password[0] = '\0';
+    nvs_handle_t h;
+    if (nvs_open(NAMESPACE, NVS_READONLY, &h) != ESP_OK) {
+        return;
+    }
+    size_t size = capacity;
+    if (nvs_get_str(h, "ota_password", password, &size) != ESP_OK) {
+        password[0] = '\0';
+    }
+    nvs_close(h);
+}
+
+bool ota_password_save(const char *password) {
+    nvs_handle_t h;
+    if (nvs_open(NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    const bool ok = nvs_set_str(h, "ota_password", password) == ESP_OK && nvs_commit(h) == ESP_OK;
     nvs_close(h);
     return ok;
 }
