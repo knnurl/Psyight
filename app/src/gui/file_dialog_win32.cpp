@@ -127,6 +127,12 @@ std::optional<std::filesystem::path> open_svg_file_dialog(void *owner) {
     return show_dialog(owner, false, {filters, 2, L"Make a rig from a drawing", nullptr, {}});
 }
 
+std::optional<std::filesystem::path> open_firmware_file_dialog(void *owner) {
+    const COMDLG_FILTERSPEC filters[] = {{L"Node firmware (BIN)", L"*.bin"},
+                                         {L"All files", L"*.*"}};
+    return show_dialog(owner, false, {filters, 2, L"Firmware for the node", nullptr, {}});
+}
+
 std::optional<std::filesystem::path> open_rekordbox_file_dialog(void *owner) {
     const COMDLG_FILTERSPEC filters[] = {{L"rekordbox collection (XML)", L"*.xml"},
                                          {L"All files", L"*.*"}};

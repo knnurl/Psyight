@@ -1,6 +1,8 @@
 #include "gui/preflight_view.h"
 
+#include "core/paths.h"
 #include "engine/aurora.h"
+#include "gui/file_dialog.h"
 #include "gui/theme.h"
 #include "gui/widgets.h"
 #include "output/discovery.h"
@@ -12,6 +14,10 @@
 #include <imgui_stdlib.h>
 
 #include <algorithm>
+#include <chrono>
+#include <ctime>
+#include <fstream>
+#include <iterator>
 
 namespace psyight {
 
@@ -457,6 +463,164 @@ void PreflightView::start_node_job(std::vector<std::string> commands, const char
     node_job_ = std::async(std::launch::async, exchange, *node, std::move(commands));
 }
 
+void PreflightView::after_frame(void *owner) {
+    if (!firmware_browse_) {
+        return;
+    }
+    firmware_browse_ = false;
+    if (const auto chosen = open_firmware_file_dialog(owner); chosen.has_value()) {
+        firmware_path_ = path_to_utf8(*chosen);
+    }
+}
+
+void PreflightView::draw_firmware_update(const std::optional<NodeExchange> &read) {
+    if (update_job_.valid() &&
+        update_job_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        update_result_ = update_job_.get();
+    }
+    const bool updating = update_job_.valid();
+    if (!ImGui::TreeNode("Firmware update (ESP32 node)")) {
+        return;
+    }
+    const float em = ImGui::GetFontSize();
+    // What the node runs now.
+    if (read.has_value() && read->read) {
+        const auto it = read->settings.find("firmware");
+        if (it != read->settings.end()) {
+            mono_text("The node runs %s.", it->second.c_str());
+        } else {
+            ImGui::TextWrapped("This node does not report its firmware: an STM32 node (it "
+                               "updates over its USB), or an ESP32 node from before "
+                               "7 December 2026, which needs one update over USB first.");
+        }
+    } else {
+        ImGui::TextDisabled("Read the node to see the firmware it runs.");
+    }
+
+    // The image: this checkout's newest build, or a file.
+    if (!firmware_path_found_) {
+        firmware_path_found_ = true;
+        for (const std::filesystem::path &from :
+             {project_.path().parent_path(), std::filesystem::current_path()}) {
+            if (const auto bin = newest_node_firmware(from); bin.has_value()) {
+                firmware_path_ = path_to_utf8(*bin);
+                break;
+            }
+        }
+    }
+    ImGui::BeginDisabled(updating);
+    ImGui::SetNextItemWidth(28.0f * em);
+    ImGui::InputTextWithHint("Firmware", "firmware.bin", &firmware_path_);
+    ImGui::SameLine();
+    if (ImGui::Button("Newest build")) {
+        for (const std::filesystem::path &from :
+             {project_.path().parent_path(), std::filesystem::current_path()}) {
+            if (const auto bin = newest_node_firmware(from); bin.has_value()) {
+                firmware_path_ = path_to_utf8(*bin);
+                break;
+            }
+        }
+    }
+    ImGui::SetItemTooltip("The newest build in firmware/node-esp32 (pio run there builds it).");
+    ImGui::SameLine();
+    if (ImGui::Button("Choose file...")) {
+        firmware_browse_ = true;
+    }
+    std::error_code error;
+    const std::filesystem::path image_path = utf8_to_path(firmware_path_);
+    const bool have_file =
+        !firmware_path_.empty() && std::filesystem::is_regular_file(image_path, error);
+    if (have_file) {
+        const auto when = std::chrono::clock_cast<std::chrono::system_clock>(
+            std::filesystem::last_write_time(image_path, error));
+        const std::time_t t = std::chrono::system_clock::to_time_t(when);
+        std::tm tm{};
+        localtime_s(&tm, &t);
+        char built[40];
+        std::strftime(built, sizeof(built), "%Y-%m-%d %H:%M", &tm);
+        mono_text("%.0f KB, built %s", std::filesystem::file_size(image_path, error) / 1024.0,
+                  built);
+    } else if (!firmware_path_.empty()) {
+        ImGui::TextColored(level_colour(CheckLevel::warn), "No such file.");
+    }
+    ImGui::SetNextItemWidth(12.0f * em);
+    ImGui::InputText("Update password", &firmware_password_, ImGuiInputTextFlags_Password);
+    ImGui::SetItemTooltip("The node's ota_password (psyight-node unless changed on the node).");
+    const bool can = have_file && parse_ipv4(node_address_).has_value();
+    ImGui::BeginDisabled(!can);
+    if (ImGui::Button("Update firmware")) {
+        ImGui::OpenPopup("Update the node's firmware?");
+    }
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    if (ImGui::BeginPopupModal("Update the node's firmware?", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Send %s to the node at %s?", path_to_utf8(image_path.filename()).c_str(),
+                    node_address_.c_str());
+        ImGui::TextUnformatted("Its lights stop for a few seconds while it restarts. If the new "
+                               "firmware fails, the node goes back to the old one by itself.");
+        if (primary_button("Update")) {
+            std::ifstream file(image_path, std::ios::binary);
+            std::vector<std::uint8_t> image((std::istreambuf_iterator<char>(file)),
+                                            std::istreambuf_iterator<char>());
+            update_node_ = node_address_;
+            update_result_.reset();
+            update_progress_ = std::make_unique<NodeUpdateProgress>();
+            NodeUpdateProgress *progress = update_progress_.get();
+            const auto node = *parse_ipv4(node_address_);
+            update_job_ = std::async(std::launch::async, [node, image = std::move(image),
+                                                          password = firmware_password_, progress] {
+                return update_node_firmware(node, image, password, progress);
+            });
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    // Progress, then the outcome.
+    if (updating && update_progress_ != nullptr) {
+        const NodeUpdateProgress &p = *update_progress_;
+        const long long total = p.total.load();
+        const float fraction =
+            total > 0 ? static_cast<float>(p.sent.load()) / static_cast<float>(total) : 0.0f;
+        const char *stage = "Connecting...";
+        switch (p.stage.load()) {
+        case NodeUpdateStage::connecting:
+            break;
+        case NodeUpdateStage::erasing:
+            stage = "The node is making room...";
+            break;
+        case NodeUpdateStage::sending:
+            stage = "Sending...";
+            break;
+        case NodeUpdateStage::checking:
+            stage = "The node is checking the image...";
+            break;
+        case NodeUpdateStage::restarting:
+            stage = "The node is restarting...";
+            break;
+        case NodeUpdateStage::confirming:
+            stage = "Waiting for the node to confirm the new firmware...";
+            break;
+        }
+        ImGui::ProgressBar(fraction, ImVec2(28.0f * em, 0.0f));
+        ImGui::SameLine();
+        ImGui::TextUnformatted(stage);
+    } else if (update_result_.has_value()) {
+        const NodeUpdateResult &r = *update_result_;
+        ImGui::TextColored(level_colour(r.ok ? CheckLevel::ok : CheckLevel::fail), "%s: %s",
+                           update_node_.c_str(), r.message.c_str());
+        if (!r.firmware_after.empty()) {
+            mono_text("Now: %s", r.firmware_after.c_str());
+        }
+    }
+    ImGui::TreePop();
+}
+
 void PreflightView::draw_node_setup() {
     if (!ImGui::CollapsingHeader("Node setup")) {
         return;
@@ -624,6 +788,8 @@ void PreflightView::draw_node_setup() {
         ImGui::SameLine();
         ImGui::TextDisabled("Talking to the node...");
     }
+
+    draw_firmware_update(busy ? std::optional<NodeExchange>() : node_result_);
 
     // What the node said.
     if (!node_status_.empty()) {

@@ -29,7 +29,7 @@ Once a node runs OTA-capable firmware (2026-12-07 on), it takes new firmware ove
 pio run -e ota -t upload --upload-port 192.168.0.83
 ```
 
-(the node's address: Preflight's discovery lists it, as does the console's status line). `tools/ota.py <address> <firmware.bin>` does the same without PlatformIO's build step.
+(the node's address: Preflight's discovery lists it, as does the console's status line). `tools/ota.py <address> <firmware.bin>` does the same without PlatformIO's build step, and the app's Preflight > Node setup > Firmware update does it with a button (it finds the newest build here, sends it and waits for the node to confirm it).
 
 - **The first time** a node gets this firmware it must go in over USB (`pio run -t upload`): the flash layout changes from one app to two app slots (`partitions.csv`). The settings and WiFi network are kept (the NVS partition stays where it was).
 - **Password:** the node's `ota_password`, default `psyight-node`. Change it with `set ota_password <new>` then `save` (console or UDP 6455); upload with `PSYIGHT_OTA_PASSWORD=<new>` set. It is never sent: the node sends a nonce and the sender proves the password with HMAC-SHA256 over the nonce, the size and the image's SHA-256.

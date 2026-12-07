@@ -638,6 +638,7 @@ int main() {
                 labelling_view.after_frame(glfwGetWin32Window(window));
                 player.after_frame(glfwGetWin32Window(window));
                 rig_view.after_frame(glfwGetWin32Window(window));
+                preflight_view.after_frame(glfwGetWin32Window(window));
                 if (open_requested) { // After the frame is shown, not halfway through it.
                     open_requested = false;
                     if (const auto chosen =

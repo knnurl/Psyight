@@ -11,14 +11,17 @@
 #include "gui/project_state.h"
 #include "gui/session.h"
 #include "output/art_poll.h"
+#include "output/node_update.h"
 #include "output/preflight.h"
 #include "output/udp_socket.h"
 
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <future>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -47,6 +50,8 @@ class PreflightView {
     void draw_test_patterns();
     void draw_discovery(); // The discovery button and the nodes that answered.
     void draw_node_setup();
+    // After the frame, outside ImGui: the firmware file dialog (it is modal).
+    void after_frame(void *owner);
     const std::vector<PreflightCheck> &checks() const { return checks_; }
     const std::optional<std::vector<ArtNode>> &nodes() const { return nodes_; }
     // The local interface the show's output leaves on: sending unicast (Art-Net, or sACN without
@@ -75,6 +80,16 @@ class PreflightView {
     std::optional<NodeExchange> node_result_;
     std::string node_job_what_; // "read", "set up" or "save".
     std::string node_status_;
+    // Firmware updates over the network (ESP32 nodes; output/node_update.h).
+    void draw_firmware_update(const std::optional<NodeExchange> &read);
+    std::string firmware_path_;
+    bool firmware_path_found_ = false; // The newest build looked for once.
+    bool firmware_browse_ = false;
+    std::string firmware_password_ = kNodeUpdateDefaultPassword;
+    std::string update_node_;
+    std::unique_ptr<NodeUpdateProgress> update_progress_;
+    std::future<NodeUpdateResult> update_job_;
+    std::optional<NodeUpdateResult> update_result_;
 };
 
 } // namespace psyight

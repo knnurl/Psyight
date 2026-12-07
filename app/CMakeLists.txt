@@ -78,6 +78,7 @@ add_library(psyight_lib STATIC src/core/params.cpp src/core/pitch.cpp src/io/lab
                                src/output/sender.cpp src/output/virtual_node.cpp
                                src/output/show.cpp src/output/show_check.cpp src/output/udp_socket_win32.cpp
                                src/output/precise_sleep_win32.cpp src/output/art_poll.cpp
+                               src/output/sha256.cpp src/output/tcp_socket_win32.cpp src/output/node_update.cpp
                                src/output/discovery.cpp src/output/preflight.cpp
                                src/ml/student.cpp src/analysis/live_analysis.cpp
                                src/audio/capture.cpp src/audio/live_input.cpp
@@ -197,7 +198,8 @@ add_executable(psyight_tests tests/test_main.cpp tests/dependency_smoke_test.cpp
                              tests/automation_test.cpp tests/project_test.cpp
                              tests/preflight_test.cpp tests/modulation_test.cpp
                              tests/recorder_test.cpp tests/student_data_test.cpp
-                             tests/node_firmware_test.cpp tests/playhead_clock_test.cpp
+                             tests/node_firmware_test.cpp tests/node_update_test.cpp
+                             tests/playhead_clock_test.cpp
                              tests/golden_test.cpp tests/student_test.cpp tests/live_test.cpp
                              tests/midi_test.cpp tests/png_test.cpp
                              tests/recent_files_test.cpp tests/user_settings_test.cpp
