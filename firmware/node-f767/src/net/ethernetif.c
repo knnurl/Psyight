@@ -72,6 +72,7 @@ static int32_t phy_tick(void) { return (int32_t)HAL_GetTick(); }
 static void pbuf_free_custom(struct pbuf *p) {
     rx_buffer *b = (rx_buffer *)p; /* The custom pbuf is the buffer's first member. */
     LWIP_MEMPOOL_FREE(RX_POOL, b);
+    --s_stats.rx_in_use;
     if (s_rx_starved) {
         s_rx_starved = 0; /* HAL_ETH_ReadData re-arms the descriptors on its next call. */
     }
@@ -87,6 +88,9 @@ void HAL_ETH_RxAllocateCallback(uint8_t **buffer) {
         s_rx_starved = 1;
         *buffer = NULL;
         return;
+    }
+    if (++s_stats.rx_in_use > s_stats.rx_peak) {
+        s_stats.rx_peak = s_stats.rx_in_use;
     }
     *buffer = b->buffer;
     b->pbuf_custom.custom_free_function = pbuf_free_custom;
@@ -140,6 +144,7 @@ static err_t low_level_output(struct netif *netif, struct pbuf *p) {
     g_eth.TxDescList.CurrentPacketAddress = (uint32_t *)p;
     const uint32_t first = g_eth.TxDescList.CurTxDesc;
     if (HAL_ETH_Transmit(&g_eth, &s_tx_config, TX_TIMEOUT_MS) != HAL_OK) {
+        ++s_stats.tx_errors;
         if (g_eth.TxDescList.CurTxDesc == first) {
             pbuf_free(p); /* No descriptor took it. Otherwise (a timeout) the HAL frees it. */
         }
@@ -160,8 +165,10 @@ static void start_with_link(struct netif *netif, int32_t state) {
             ? ETH_FULLDUPLEX_MODE
             : ETH_HALFDUPLEX_MODE;
     mac.ChecksumOffload = ENABLE;
-    HAL_ETH_SetMACConfig(&g_eth, &mac);
-    HAL_ETH_Start(&g_eth);
+    if (HAL_ETH_SetMACConfig(&g_eth, &mac) != HAL_OK || HAL_ETH_Start(&g_eth) != HAL_OK) {
+        printf("net: the MAC did not start (HAL error 0x%08lx)\r\n",
+               (unsigned long)g_eth.ErrorCode);
+    }
     netif_set_up(netif);
     netif_set_link_up(netif);
 }
@@ -237,6 +244,7 @@ void ethernetif_input(struct netif *netif) {
 
 ethernetif_stats ethernetif_get_stats(void) {
     ethernetif_stats s = s_stats;
+    s.rx_capacity = RX_BUFFER_COUNT;
     s.tx_in_use = g_eth.TxDescList.BuffersInUse;
     return s;
 }
@@ -250,7 +258,7 @@ void ethernetif_link_poll(struct netif *netif) {
         start_with_link(netif, state);
     } else if (!up && netif_is_link_up(netif)) {
         printf("net: link down (PHY state %ld)\r\n", (long)state);
-        HAL_ETH_Stop(&g_eth);
+        (void)HAL_ETH_Stop(&g_eth); /* Fails only when not started: nothing to stop. */
         netif_set_down(netif);
         netif_set_link_down(netif);
     }

@@ -1,9 +1,11 @@
 #include "net.h"
 
 #include "ethernetif.h"
+#include "fault.h"
 #include "lwip/dhcp.h"
 #include "lwip/igmp.h"
 #include "lwip/init.h"
+#include "lwip/stats.h"
 #include "lwip/timeouts.h"
 #include "lwip/udp.h"
 #include "netif/ethernet.h"
@@ -33,6 +35,7 @@ static uint16_t s_sync_joined;
 static uint16_t s_joined_first; /* The data universes whose groups are joined. */
 static uint16_t s_joined_count;
 static uint8_t s_packet[1500]; /* For the rare chained pbuf (a full DDP packet: 1450). */
+static net_health s_health;
 
 u32_t sys_now(void) { /* lwIP's clock for its timeouts. */ return HAL_GetTick(); }
 
@@ -54,7 +57,9 @@ static void join_group(uint16_t universe) {
     psy_sacn_group(universe, g);
     ip4_addr_t group;
     IP4_ADDR(&group, g[0], g[1], g[2], g[3]);
-    igmp_joingroup(IP4_ADDR_ANY4, &group);
+    if (igmp_joingroup(IP4_ADDR_ANY4, &group) != ERR_OK) {
+        ++s_health.igmp_failures; /* MEMP_NUM_IGMP_GROUP full: this universe's data won't come. */
+    }
 }
 
 static void leave_group(uint16_t universe) {
@@ -62,7 +67,38 @@ static void leave_group(uint16_t universe) {
     psy_sacn_group(universe, g);
     ip4_addr_t group;
     IP4_ADDR(&group, g[0], g[1], g[2], g[3]);
-    igmp_leavegroup(IP4_ADDR_ANY4, &group);
+    if (igmp_leavegroup(IP4_ADDR_ANY4, &group) != ERR_OK) {
+        ++s_health.igmp_failures;
+    }
+}
+
+/* Sends `length` bytes from a fresh buffer, counting what fails. */
+static void send_bytes(struct udp_pcb *pcb, const void *data, size_t length, const ip_addr_t *to,
+                       u16_t port) {
+    struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)length, PBUF_RAM);
+    if (p == NULL) {
+        ++s_health.alloc_failures;
+        return;
+    }
+    memcpy(p->payload, data, length);
+    if (udp_sendto(pcb, p, to, port) != ERR_OK) {
+        ++s_health.send_failures;
+    }
+    pbuf_free(p);
+}
+
+net_health net_get_health(void) {
+    net_health h = s_health;
+    h.heap_used = lwip_stats.mem.used;
+    h.heap_peak = lwip_stats.mem.max;
+    h.heap_size = lwip_stats.mem.avail;
+    h.pbufs_used = lwip_stats.memp[MEMP_PBUF]->used;
+    h.pbufs_peak = lwip_stats.memp[MEMP_PBUF]->max;
+    h.lwip_failures = lwip_stats.mem.err;
+    for (int i = 0; i < MEMP_MAX; ++i) {
+        h.lwip_failures += lwip_stats.memp[i]->err;
+    }
+    return h;
 }
 
 void net_set_universes(uint16_t first, uint16_t count) {
@@ -119,11 +155,8 @@ static void send_poll_replies(void) {
         }
         r.bind_index = bind++;
         const size_t n = psy_build_art_poll_reply(&r, buffer, sizeof(buffer));
-        struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)n, PBUF_RAM);
-        if (p != NULL) {
-            memcpy(p->payload, buffer, n);
-            udp_sendto(s_art, p, &to, PSY_ARTNET_PORT);
-            pbuf_free(p);
+        if (n > 0) {
+            send_bytes(s_art, buffer, n, &to, PSY_ARTNET_PORT);
         }
     }
 }
@@ -188,18 +221,18 @@ static void on_config(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_a
     uint16_t n = 0;
     const uint8_t *data = contiguous(p, &n);
     if (data != NULL) {
-        const node_command_action action =
-            node_config_command(s_config, s_mac, (const char *)data, n, reply, sizeof(reply));
-        s_save |= action == NODE_CMD_SAVE;
-        s_reboot |= action == NODE_CMD_REBOOT;
-        s_apply |= action == NODE_CMD_APPLY;
-        const size_t length = strlen(reply);
-        struct pbuf *out = pbuf_alloc(PBUF_TRANSPORT, (u16_t)length, PBUF_RAM);
-        if (out != NULL) {
-            memcpy(out->payload, reply, length);
-            udp_sendto(pcb, out, from, port);
-            pbuf_free(out);
+        size_t length;
+        if (n >= 5u && memcmp(data, "fault", 5) == 0) {
+            length = fault_describe(reply, sizeof(reply)); /* Board state, not configuration. */
+        } else {
+            const node_command_action action =
+                node_config_command(s_config, s_mac, (const char *)data, n, reply, sizeof(reply));
+            s_save |= action == NODE_CMD_SAVE;
+            s_reboot |= action == NODE_CMD_REBOOT;
+            s_apply |= action == NODE_CMD_APPLY;
+            length = strlen(reply);
         }
+        send_bytes(pcb, reply, length, from, port);
     }
     pbuf_free(p);
 }
@@ -212,10 +245,11 @@ static void on_status(struct netif *netif) {
 
 static struct udp_pcb *listen_on(uint16_t port, udp_recv_fn fn) {
     struct udp_pcb *pcb = udp_new();
-    if (pcb != NULL) {
-        udp_bind(pcb, IP_ADDR_ANY, port);
-        udp_recv(pcb, fn, NULL);
+    if (pcb == NULL || udp_bind(pcb, IP_ADDR_ANY, port) != ERR_OK) {
+        printf("net: could not listen on port %u\r\n", (unsigned)port);
+        return pcb;
     }
+    udp_recv(pcb, fn, NULL);
     return pcb;
 }
 
@@ -247,7 +281,9 @@ void net_init(node_config *config, const uint8_t mac[6], net_packet_handler hand
     }
     if (config->dhcp) {
         netif_set_up(&s_netif); /* DHCP only runs on an interface that is up. */
-        dhcp_start(&s_netif);
+        if (dhcp_start(&s_netif) != ERR_OK) {
+            printf("net: DHCP did not start; the link-local address follows in 10 s\r\n");
+        }
         s_dhcp_active = true;
         s_dhcp_started = HAL_GetTick();
     } else {
@@ -279,7 +315,9 @@ void net_poll(uint32_t now_ms) {
         ip4_addr_t zero;
         ip4_addr_set_zero(&zero);
         netif_set_addr(&s_netif, &zero, &zero, &zero);
-        dhcp_start(&s_netif);
+        if (dhcp_start(&s_netif) != ERR_OK) {
+            printf("net: DHCP did not start\r\n");
+        }
         s_dhcp_active = true;
         s_dhcp_started = now_ms;
         printf("net: link up, asking for a DHCP lease again\r\n");

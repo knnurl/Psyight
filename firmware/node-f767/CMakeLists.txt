@@ -30,8 +30,8 @@ list(APPEND LWIP_SOURCES ${LWIP}/netif/ethernet.c)
 
 add_executable(node
     src/main.c
-    src/board/board.c src/board/config_store.c src/board/stm32f7xx_it.c src/board/syscalls.c
-    src/core/node_config.c src/core/node_core.c src/core/protocol.c
+    src/board/board.c src/board/config_store.c src/board/fault.c src/board/stm32f7xx_it.c
+    src/board/syscalls.c src/core/node_config.c src/core/node_core.c src/core/protocol.c
     src/net/ethernetif.c src/net/net.c
     src/ws2812/ws2812.c
     ${TP}/cmsis_device_f7/Source/Templates/system_stm32f7xx.c
@@ -50,7 +50,7 @@ target_include_directories(node PRIVATE
     ${TP}/stm32_mw_lwip/system)
 # Our code: strict. Vendor code: as shipped.
 set_source_files_properties(src/main.c src/board/board.c src/board/config_store.c
-    src/board/stm32f7xx_it.c src/board/syscalls.c src/core/node_config.c src/core/node_core.c
+    src/board/fault.c src/board/stm32f7xx_it.c src/board/syscalls.c src/core/node_config.c src/core/node_core.c
     src/core/protocol.c src/net/ethernetif.c src/net/net.c src/ws2812/ws2812.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror;-Wno-unused-parameter")
 target_link_options(node PRIVATE
@@ -88,8 +88,8 @@ add_custom_command(TARGET strip_test POST_BUILD
 
 # The same test through the node's output engine (timer and DMA), with no network.
 add_executable(strip_test_dma
-    src/test/strip_test.c src/board/board.c src/board/syscalls.c src/board/stm32f7xx_it.c
-    src/ws2812/ws2812.c src/core/node_core.c
+    src/test/strip_test.c src/board/board.c src/board/fault.c src/board/syscalls.c
+    src/board/stm32f7xx_it.c src/ws2812/ws2812.c src/core/node_core.c
     ${TP}/cmsis_device_f7/Source/Templates/system_stm32f7xx.c
     ${TP}/cmsis_device_f7/Source/Templates/gcc/startup_stm32f767xx.s
     ${HAL_SOURCES})

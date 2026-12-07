@@ -105,6 +105,15 @@ SECTIONS
         __bss_end__ = _ebss;
     } >RAM
 
+    /* Kept across a reset (start-up neither zeroes nor loads it): the fault record (fault.c). */
+    .noinit (NOLOAD) :
+    {
+        . = ALIGN(4);
+        *(.noinit)
+        *(.noinit*)
+        . = ALIGN(4);
+    } >RAM
+
     /* The LED output's DMA buffers, out of DTCM. Not zeroed at start: written before use. */
     .led_dma (NOLOAD) :
     {

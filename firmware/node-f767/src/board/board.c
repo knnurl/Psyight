@@ -1,10 +1,22 @@
 #include "board.h"
 
 #include <stdio.h>
+#include <unistd.h>
+
+#define CONSOLE_BYTES 4096u
+#define STACK_WINDOW_WORDS (64u * 1024u / 4u)
+#define STACK_PAINT 0xC5C5C5C5u
 
 UART_HandleTypeDef g_uart3;
 static IWDG_HandleTypeDef s_iwdg;
 static bool s_watchdog_reset;
+/* The console queue: _write adds at the head, the interrupt takes from the tail. */
+static uint8_t s_console[CONSOLE_BYTES];
+static volatile uint32_t s_console_head;
+static volatile uint32_t s_console_tail;
+static uint32_t s_console_dropped;
+static uint32_t *s_stack_floor;
+static uint32_t *s_stack_top;
 
 static void clock_init(void) {
     RCC_OscInitTypeDef osc = {0};
@@ -65,6 +77,74 @@ static void uart_init(void) {
     g_uart3.Init.HwFlowCtl = UART_HWCONTROL_NONE;
     g_uart3.Init.OverSampling = UART_OVERSAMPLING_16;
     HAL_UART_Init(&g_uart3);
+    HAL_NVIC_SetPriority(USART3_IRQn, 14, 0); /* Below the LED DMA (1); above SysTick (15). */
+    HAL_NVIC_EnableIRQ(USART3_IRQn);
+}
+
+void board_console_write(const char *data, size_t length) {
+    uint32_t head = s_console_head;
+    for (size_t i = 0; i < length; ++i) {
+        const uint32_t next = (head + 1u) % CONSOLE_BYTES;
+        if (next == s_console_tail) {
+            ++s_console_dropped;
+            continue;
+        }
+        s_console[head] = (uint8_t)data[i];
+        head = next;
+    }
+    s_console_head = head;
+    USART3->CR1 |= USART_CR1_TXEIE; /* The interrupt sends it, and turns itself off when done. */
+}
+
+void USART3_IRQHandler(void) { board_console_irq(); }
+
+void board_console_irq(void) {
+    uint32_t tail = s_console_tail;
+    while ((USART3->ISR & USART_ISR_TXE) != 0u && tail != s_console_head) {
+        USART3->TDR = s_console[tail];
+        tail = (tail + 1u) % CONSOLE_BYTES;
+    }
+    s_console_tail = tail;
+    if (tail == s_console_head) {
+        USART3->CR1 &= ~USART_CR1_TXEIE;
+    }
+}
+
+void board_console_flush(void) {
+    fflush(stdout);
+    USART3->CR1 &= ~USART_CR1_TXEIE; /* Sent from here on, by polling. */
+    while (s_console_tail != s_console_head) {
+        while ((USART3->ISR & USART_ISR_TXE) == 0u) {
+        }
+        USART3->TDR = s_console[s_console_tail];
+        s_console_tail = (s_console_tail + 1u) % CONSOLE_BYTES;
+    }
+    while ((USART3->ISR & USART_ISR_TC) == 0u) {
+    }
+}
+
+uint32_t board_console_dropped(void) { return s_console_dropped; }
+
+void board_stack_paint(void) {
+    uint32_t *sp = (uint32_t *)__get_MSP();
+    s_stack_top = sp - 64; /* Clear of this function's own frame. */
+    s_stack_floor = s_stack_top - STACK_WINDOW_WORDS;
+    for (uint32_t *p = s_stack_floor; p < s_stack_top; ++p) {
+        *p = STACK_PAINT;
+    }
+}
+
+uint32_t board_stack_untouched(void) {
+    const uint32_t *p = s_stack_floor;
+    while (p != NULL && p < s_stack_top && *p == STACK_PAINT) {
+        ++p;
+    }
+    return (uint32_t)(p - s_stack_floor) * 4u;
+}
+
+uint32_t board_libc_heap_bytes(void) {
+    extern char end; /* The linker script's start of the heap. */
+    return (uint32_t)((char *)sbrk(0) - &end);
 }
 
 void board_init(void) {
@@ -133,6 +213,7 @@ uint32_t board_cycles(void) { return DWT->CYCCNT; }
 
 void board_error(const char *what) {
     printf("fatal: %s\r\n", what);
+    board_console_flush();
     __disable_irq();
     board_led(LED_RED, true);
     for (;;) {

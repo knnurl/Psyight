@@ -39,7 +39,30 @@ STM32_Programmer_CLI -c port=SWD -w build/f3/psyight_node_f3.elf -v -rst
 
 Alternatively, copy the `.bin` onto the NODE_F767ZI USB drive the ST-LINK presents. To debug, open the `.elf` in STM32CubeIDE through Run > Debug Configurations > STM32 C/C++ Application, pointing at it with "Disable auto build".
 
-The serial console is the ST-LINK virtual COM port at 115200 8N1, carrying start-up information and status lines.
+The serial console is the ST-LINK virtual COM port at 115200 8N1, carrying start-up information and status lines. Printing never stalls the node: text is queued (4 KB) and sent by the UART's interrupt; what does not fit is dropped and counted (`console_dropped`).
+
+## Health and the soak test
+
+Every 5 s the console prints a status line and a `health:` line of `key=value` pairs:
+
+- `heap_used`, `heap_peak`, `heap_size`: lwIP's heap (every frame the node sends comes from it). `pbufs_used`, `pbufs_peak`: its pbuf headers. `lwip_failed`: allocations its heap and pools refused.
+- `rx_used`, `rx_peak`, `rx_size`: receive buffers, in the DMA descriptors (16 when idle) and in the stack. The status line's `tx N in use` is the transmit descriptors still holding a frame (at most 4).
+- `tx_errors` (frames the MAC would not take), `send_failed`, `alloc_failed`, `igmp_failed` (a multicast group not joined: that universe's sACN multicast will not arrive).
+- `libc_heap`: newlib's heap (stdio buffers). `stack_untouched`: the part of a 64 KB window below the stack never used since start-up; 0 means the stack went past it.
+
+Under a steady load the peaks settle; one that keeps rising is a leak, as the transmit leak fixed on 2026-10-31 was (every sent frame kept its buffer, and after 10 to 30 minutes the node could no longer answer ARP).
+
+Before flashing a release, run the soak test with the show running at the node for 30 minutes:
+
+```
+powershell -ExecutionPolicy Bypass -File tools\soak.ps1 -Ip 192.168.0.83
+```
+
+It logs the console and a ping a second, and fails when a failure counter moves after the first minute, a peak or the libc heap still rises in the second half, the stack's untouched part still shrinks, the node restarts or prints a fault, or more than 1 % of pings are lost. The logs stay in a folder under `%TEMP%`.
+
+## Faults
+
+A HardFault (and MemManage, BusFault, UsageFault and NMI, which share its handler) records the program counter, link register, PSR and the fault status registers (CFSR, HFSR, MMFAR, BFAR), then resets the node at once instead of waiting 4 s for the watchdog. The record survives the reset (it lives in `.noinit` RAM; a power cycle clears it): the next start prints `previous reset: fault ...`, and the config command `fault` returns it, with the count since power-on, until another fault replaces it. Look the `pc` up with `arm-none-eabi-addr2line -e build/f3/psyight_node_f3.elf 0x<pc>`.
 
 ## Wiring
 
@@ -50,7 +73,7 @@ The serial console is the ST-LINK virtual COM port at 115200 8N1, carrying start
 - LEDs:
   - LD1 (green) blinks at 1 Hz while alive.
   - LD2 (blue) is on while data arrives.
-  - LD3 (red) is on without an Ethernet link, or after a fault.
+  - LD3 (red) is on without an Ethernet link, or after a fatal start-up error.
 
 ## Bring-up (SPEC 12.4)
 
@@ -72,7 +95,7 @@ Flash F3. Frames from the app reach the strips, and the console reports output f
 
 - **Sync:** sACN sync universe 1000, or ArtSync. Every strip changes on the same frame.
 - **Signal loss:** stop sending, and after `loss_ms` (default 2 s) the policy runs. The default is `fallback`, a dim aurora (as the app's Ambient: waves of the palette's colours drifting along each lane, fading in and out; the default palette is the aurora's green, teal, blue and violet). A loss stands until data arrives again, however long.
-- **Watchdog:** the console says "after a watchdog reset" if the node ever reset itself.
+- **Watchdog:** the console says "after a watchdog reset" if the node ever reset itself; after a fault it prints the fault's record instead (see Faults).
 
 ## Configuration (UDP port 6455)
 

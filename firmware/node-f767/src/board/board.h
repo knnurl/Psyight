@@ -14,6 +14,7 @@
 #include "stm32f7xx_hal.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef enum { LED_GREEN, LED_BLUE, LED_RED } board_led_id; /* LD1 PB0, LD2 PB7, LD3 PB14. */
@@ -27,5 +28,20 @@ bool board_reset_by_watchdog(void); /* Read once at start-up. */
 void board_mac_address(uint8_t mac[6]);
 uint32_t board_cycles(void);        /* DWT cycle counter, 216 per microsecond. */
 void board_error(const char *what); /* Logs, lights red, and lets the watchdog reset. */
+
+/* The console: printf (via _write) queues text, and the UART's interrupt sends it, so printing
+ * never stalls the main loop (it took about 87 us a character, 17 ms a status line). Text that
+ * does not fit the queue is dropped and counted. */
+void board_console_write(const char *data, size_t length);
+void board_console_irq(void);
+void board_console_flush(void); /* Sends what is queued, waiting: before a reset or a halt. */
+uint32_t board_console_dropped(void);
+
+/* Memory health. The stack: a window below the stack pointer is painted at start-up; the low
+ * water mark is the part of it never touched since (0: the stack went past the window). The C
+ * library's heap (newlib's stdio buffers) is what sbrk has handed out. */
+void board_stack_paint(void); /* First thing in main. */
+uint32_t board_stack_untouched(void);
+uint32_t board_libc_heap_bytes(void);
 
 #endif

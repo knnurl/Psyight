@@ -6,10 +6,11 @@
  *      policy and fallback show, ArtPollReply, the UDP config protocol on port 6455 (with apply:
  *      new rig settings take effect between two frames, without a restart).
  * Status LEDs: green blinks at 1 Hz (alive); blue on while data arrives; red on without a link
- * (stages 2 and 3) or after a fault. */
+ * (stages 2 and 3) or after a fatal start-up error. A fault resets at once (board/fault.h). */
 #include "board.h"
 #include "config_store.h"
 #include "ethernetif.h"
+#include "fault.h"
 #include "net.h"
 #include "node_core.h"
 #include "ws2812.h"
@@ -176,6 +177,7 @@ static void stage3_loop(void) {
         }
         if (net_take_reboot_request()) {
             HAL_Delay(50); /* Let the reply leave. */
+            board_console_flush();
             NVIC_SystemReset();
         }
         if (now - last_stats >= STATS_MS) {
@@ -193,6 +195,21 @@ static void stage3_loop(void) {
                    (unsigned long)net_polls(), (unsigned long)rx.starved,
                    (unsigned long)rx.suspended, (unsigned long)rx.tx_in_use,
                    lost ? ", signal lost" : "");
+            /* key=value, for firmware/node-f767/tools/soak.ps1: a peak that keeps rising or a
+             * failure count that moves is a leak or a fault in the making. */
+            const net_health h = net_get_health();
+            printf("health: heap_used=%lu heap_peak=%lu heap_size=%lu pbufs_used=%lu "
+                   "pbufs_peak=%lu lwip_failed=%lu rx_used=%lu rx_peak=%lu rx_size=%lu "
+                   "tx_errors=%lu send_failed=%lu alloc_failed=%lu igmp_failed=%lu libc_heap=%lu "
+                   "stack_untouched=%lu console_dropped=%lu\r\n",
+                   (unsigned long)h.heap_used, (unsigned long)h.heap_peak,
+                   (unsigned long)h.heap_size, (unsigned long)h.pbufs_used,
+                   (unsigned long)h.pbufs_peak, (unsigned long)h.lwip_failures,
+                   (unsigned long)rx.rx_in_use, (unsigned long)rx.rx_peak,
+                   (unsigned long)rx.rx_capacity, (unsigned long)rx.tx_errors,
+                   (unsigned long)h.send_failures, (unsigned long)h.alloc_failures,
+                   (unsigned long)h.igmp_failures, (unsigned long)board_libc_heap_bytes(),
+                   (unsigned long)board_stack_untouched(), (unsigned long)board_console_dropped());
             frames_since = 0;
             last_stats = now;
         }
@@ -203,12 +220,14 @@ static void stage3_loop(void) {
 
 int main(void) {
     board_init();
+    board_stack_paint();
     board_mac_address(s_mac);
     const bool stored = config_load(&s_config, s_mac);
     printf("\r\nPsyight node, stage F%d, MAC %02x:%02x:%02x:%02x:%02x:%02x, %s config%s\r\n",
            NODE_STAGE, s_mac[0], s_mac[1], s_mac[2], s_mac[3], s_mac[4], s_mac[5],
            stored ? "stored" : "default",
            board_reset_by_watchdog() ? ", after a watchdog reset" : "");
+    fault_report_boot();
 #if NODE_STAGE == 1
     ws2812_init(s_config.active_mask);
     stage1_loop();

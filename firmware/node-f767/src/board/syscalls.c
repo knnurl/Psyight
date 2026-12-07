@@ -1,13 +1,11 @@
-/* printf to the ST-LINK virtual COM port (USART3, 115200 8N1). newlib-nano calls _write; the
- * other system calls come from nosys.specs. Blocking: about 87 us per character, so the main
- * loop prints only short status lines. */
-#include "stm32f7xx_hal.h"
-
-extern UART_HandleTypeDef g_uart3;
+/* printf to the ST-LINK virtual COM port (USART3, 115200 8N1). newlib-nano calls _write, which
+ * queues the text for the UART's interrupt (board_console_write); the other system calls come
+ * from nosys.specs. */
+#include "board.h"
 
 int _write(int file, char *data, int length) {
     (void)file;
-    HAL_UART_Transmit(&g_uart3, (uint8_t *)data, (uint16_t)length, 100);
+    board_console_write(data, (size_t)length);
     return length;
 }
 

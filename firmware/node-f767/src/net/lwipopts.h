@@ -37,7 +37,19 @@
 #define LWIP_NETIF_LINK_CALLBACK 1
 #define LWIP_NETIF_STATUS_CALLBACK 1
 #define LWIP_NETIF_HOSTNAME 0
-#define LWIP_STATS 0
+/* Memory statistics only (heap and pools: in use, peak, failures), for the console's health
+ * line: a leak shows as a peak that keeps rising. */
+#define LWIP_STATS 1
+#define MEM_STATS 1
+#define MEMP_STATS 1
+#define LINK_STATS 0
+#define ETHARP_STATS 0
+#define IP_STATS 0
+#define IPFRAG_STATS 0
+#define ICMP_STATS 0
+#define IGMP_STATS 0
+#define UDP_STATS 0
+#define SYS_STATS 0
 
 /* The MAC inserts and checks IPv4, UDP and ICMP checksums. */
 #define CHECKSUM_GEN_IP 0
