@@ -465,7 +465,7 @@ TEST_CASE("presets: Hexagon 4: Red room is Hexagon 4 in red, magenta and UV, no 
                 }
             }
             const double total = r_sum + g_sum + b_sum;
-            MESSAGE("green share " << g_sum / total << ", red " << r_sum / total);
+            INFO("green share " << g_sum / total << ", red " << r_sum / total);
             CHECK(total > 0.0);
             CHECK(g_sum <= 0.08 * total);
         }
