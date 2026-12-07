@@ -38,13 +38,17 @@ struct ProjectStrip {
 enum class NodeLossPolicy { hold, fade, fallback, blackout };
 struct NodeFallback {
     NodeLossPolicy policy = NodeLossPolicy::fallback;
-    int loss_ms = 2000;       // Without data this long: the signal is lost.
-    int fade_ms = 3000;       // Fade: to black over this.
+    int loss_ms = 2000;      // Without data this long: the signal is lost.
+    int fade_ms = 3000;      // Fade: to black over this.
     double brightness = 0.1; // Fallback show, 0 to 1 before gamma.
-    double speed_hz = 0.05;   // Fallback show drift.
+    double speed_hz = 0.05;  // Fallback show drift.
     // Each strip on its own data line (no chaining) when the strips fit the node's 8 lines;
     // otherwise strips chain, as many to a line as keep 60 fps.
     bool one_strip_per_line = false;
+    // The node's data lines that exist, bit n for lane n (PD n on the NUCLEO; on the 4-output
+    // board, DOUT n+1 on connector J1(n+1)): the rig's lines go to them in order. All eight by
+    // default; the 4-output board with J11 unfitted is 0b1110 (DOUT2 to DOUT4, J12 to J14).
+    int outputs = 0xFF;
 };
 const char *node_loss_policy_id(NodeLossPolicy policy); // "hold", "fade", "fallback", "blackout".
 inline constexpr std::array<NodeLossPolicy, 4> kNodeLossPolicies = {

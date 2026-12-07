@@ -45,8 +45,7 @@ std::vector<std::string> wiring_notes(const Project &p) {
         for (int k = 0; k < lane.strips; ++k) {
             const auto s = static_cast<size_t>(lane.first_strip + k);
             if (s < notes.size()) {
-                notes[s] =
-                    "line " + std::to_string(l + 1) + ", " + node_lane_pin(static_cast<int>(l));
+                notes[s] = node_lane_label(lane.output);
             }
         }
     }
@@ -1202,6 +1201,64 @@ void RigView::draw_patch() {
     const double full_white_a = pixels * 3 * p.limiter.current_per_channel_ma * 1e-3;
     mono_text("Full white: %.1f A estimated; power budget %.1f A%s", full_white_a,
               p.limiter.budget_a, p.limiter.budget_a <= 0.0 ? " (off)" : "");
+    // The node's outputs that exist: the rig's data lines go to them in order.
+    {
+        int outputs = p.node.outputs;
+        bool outputs_changed = false;
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Node outputs");
+        ImGui::SetItemTooltip("The node's data outputs the strips can use. The rig's data lines "
+                              "(chains of strips in patch order) go to the ticked ones in order. "
+                              "On the 4-output board, DOUT1 to DOUT4 are connectors J11 to J14.");
+        float first_x = 0.0f;
+        for (int l = 0; l < kNodeLanes; ++l) {
+            if (l != 4) {
+                ImGui::SameLine();
+            } else {
+                ImGui::SetCursorPosX(first_x); // Lines 5 to 8 (NUCLEO only) on a row of their own.
+            }
+            if (l == 0) {
+                first_x = ImGui::GetCursorPosX();
+            }
+            bool on = ((outputs >> l) & 1) != 0;
+            const std::string board = node_board_output(l);
+            const std::string label =
+                (board.empty() ? "Line " + std::to_string(l + 1) : board) + "##node_output";
+            if (ImGui::Checkbox(label.c_str(), &on)) {
+                outputs ^= 1 << l;
+                outputs_changed = true;
+            }
+            ImGui::SetItemTooltip("%s", node_lane_label(l).c_str());
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("All 8")) {
+            outputs = 0xFF;
+            outputs_changed = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("4-output board")) {
+            outputs = 0x0F;
+            outputs_changed = true;
+        }
+        ImGui::SetItemTooltip("DOUT1 to DOUT4 (J11 to J14); untick one the board does not have.");
+        if (outputs_changed) {
+            project_.edit().node.outputs = outputs;
+            project_.changed();
+        }
+        const NodePlan plan = plan_node(p);
+        std::string used;
+        for (const NodeLane &lane : plan.lanes) {
+            if (lane.output >= 0) {
+                const std::string board = node_board_output(lane.output);
+                used += (used.empty() ? "" : ", ") +
+                        (board.empty() ? "line " + std::to_string(lane.output + 1) : board);
+            }
+        }
+        mono_text("Data lines on: %s", used.empty() ? "none" : used.c_str());
+        for (const std::string &problem : plan.problems) {
+            ImGui::TextColored(theme().warning, "%s", problem.c_str());
+        }
+    }
     // Where each strip lands.
     if (ImGui::TreeNode("Patch by strip")) {
         // Each strip's data line on the node, as Preflight > Node setup would set it up.
@@ -1220,8 +1277,7 @@ void RigView::draw_patch() {
                 const NodeLane &lane = plan.lanes[l];
                 const int in_chain = static_cast<int>(s) - lane.first_strip;
                 if (in_chain >= 0 && in_chain < lane.strips) {
-                    line = "; line " + std::to_string(l + 1) + ", " +
-                           node_lane_pin(static_cast<int>(l));
+                    line = "; " + node_lane_label(lane.output);
                     if (lane.strips > 1) {
                         line += ", " + std::to_string(in_chain + 1) + " of " +
                                 std::to_string(lane.strips) + " in its chain";

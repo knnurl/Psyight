@@ -152,8 +152,7 @@ void StageCanvas::draw_toolbar(const Rig &rig) {
             const NodeLane &lane = plan.lanes[l];
             if (static_cast<int>(s) >= lane.first_strip &&
                 static_cast<int>(s) < lane.first_strip + lane.strips) {
-                where =
-                    ", line " + std::to_string(l + 1) + " " + node_lane_pin(static_cast<int>(l));
+                where = ", " + node_lane_label(lane.output);
             }
         }
         std::string groups;

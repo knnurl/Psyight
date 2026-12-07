@@ -507,57 +507,72 @@ TEST_CASE("node setup: the app's limits are the firmware's, and the default fram
 }
 
 TEST_CASE("node setup: every built-in rig, set up by the app's commands, reaches the right lanes") {
-    for (const RigPreset &preset : builtin_rig_presets()) {
-        CAPTURE(preset.name);
-        Project project = default_project();
-        project.strips.clear();
-        for (const StripSpec &s : preset.strips) {
-            project.strips.push_back({s, ColourOrder::grb});
-        }
-        const NodePlan plan = plan_node(project);
-        REQUIRE(plan.problems.empty());
-        CHECK(plan.lanes.size() <= static_cast<size_t>(NODE_LANES));
-        // The node takes the app's commands, every one answered "ok".
-        const std::uint8_t mac[6] = {2, 0, 0, 0, 0, 1};
-        node_config c{};
-        node_config_defaults(&c, mac);
-        char reply[2048];
-        const Palette palette = default_palettes().front();
-        for (const std::string &command : node_commands(plan, &palette)) {
-            CAPTURE(command);
-            node_config_command(&c, mac, command.c_str(), command.size(), reply, sizeof(reply));
-            CHECK(std::string(reply).rfind("ok", 0) == 0);
-        }
-        node_config_command(&c, mac, "get", 3, reply, sizeof(reply));
-        CHECK(node_differences(plan, parse_node_settings(reply)).empty());
-        CHECK(c.node.palette_size == std::min<size_t>(palette.colours.size(), 4));
-        // Frames from the app land on the planned lanes: each lane, its strips' pixels in turn.
-        const Rig rig = rig_of(project);
-        const Patch patch = patch_of(project);
-        auto node = std::make_unique<node_state>();
-        node_init(node.get(), &c.node);
-        OutputSettings out;
-        OutputSender sender;
-        NodeSink sink(node.get());
-        auto lane_buffer = std::make_unique<LaneBuffer>();
-        const std::vector<std::uint8_t> rgb = rig_bytes(1, rig.pixels.size());
-        sink.now_ms = 100;
-        sender.send_frame(out, patch_frame(patch, rgb), sink);
-        REQUIRE(node_frame(node.get(), sink.now_ms, lane_buffer->lanes));
-        for (size_t l = 0; l < plan.lanes.size(); ++l) {
-            CAPTURE(l);
-            std::vector<std::uint8_t> want;
-            for (int s = 0; s < plan.lanes[l].strips; ++s) {
-                const std::vector<std::uint8_t> strip =
-                    expected_lane(rig, rgb, plan.lanes[l].first_strip + s);
-                want.insert(want.end(), strip.begin(), strip.end());
+    // All eight outputs, and the 4-output board without J11 (DOUT2 to DOUT4 only).
+    for (const int outputs : {0xFF, 0x0E})
+        for (const RigPreset &preset : builtin_rig_presets()) {
+            CAPTURE(outputs);
+            CAPTURE(preset.name);
+            Project project = default_project();
+            project.node.outputs = outputs;
+            project.strips.clear();
+            for (const StripSpec &s : preset.strips) {
+                project.strips.push_back({s, ColourOrder::grb});
             }
-            CHECK(want.size() == static_cast<size_t>(plan.lanes[l].pixels) * 3);
-            CHECK(std::equal(want.begin(), want.end(), lane_buffer->lanes[l]));
+            const NodePlan plan = plan_node(project);
+            const std::vector<int> available = node_outputs(outputs);
+            if (plan.lanes.size() > available.size()) {
+                CHECK_FALSE(plan.problems.empty()); // Too many lines for the outputs: said so.
+                continue;
+            }
+            REQUIRE(plan.problems.empty());
+            CHECK(plan.lanes.size() <= static_cast<size_t>(NODE_LANES));
+            for (size_t l = 0; l < plan.lanes.size(); ++l) {
+                CHECK(plan.lanes[l].output == available[l]); // In order, on the outputs that exist.
+            }
+            CHECK((plan.active_mask() & ~outputs) == 0);
+            // The node takes the app's commands, every one answered "ok".
+            const std::uint8_t mac[6] = {2, 0, 0, 0, 0, 1};
+            node_config c{};
+            node_config_defaults(&c, mac);
+            char reply[2048];
+            const Palette palette = default_palettes().front();
+            for (const std::string &command : node_commands(plan, &palette)) {
+                CAPTURE(command);
+                node_config_command(&c, mac, command.c_str(), command.size(), reply, sizeof(reply));
+                CHECK(std::string(reply).rfind("ok", 0) == 0);
+            }
+            node_config_command(&c, mac, "get", 3, reply, sizeof(reply));
+            CHECK(node_differences(plan, parse_node_settings(reply)).empty());
+            CHECK(c.node.palette_size == std::min<size_t>(palette.colours.size(), 4));
+            // Frames from the app land on the planned lanes: each lane, its strips' pixels in turn.
+            const Rig rig = rig_of(project);
+            const Patch patch = patch_of(project);
+            auto node = std::make_unique<node_state>();
+            node_init(node.get(), &c.node);
+            OutputSettings out;
+            OutputSender sender;
+            NodeSink sink(node.get());
+            auto lane_buffer = std::make_unique<LaneBuffer>();
+            const std::vector<std::uint8_t> rgb = rig_bytes(1, rig.pixels.size());
+            sink.now_ms = 100;
+            sender.send_frame(out, patch_frame(patch, rgb), sink);
+            REQUIRE(node_frame(node.get(), sink.now_ms, lane_buffer->lanes));
+            for (size_t l = 0; l < plan.lanes.size(); ++l) {
+                CAPTURE(l);
+                std::vector<std::uint8_t> want;
+                for (int s = 0; s < plan.lanes[l].strips; ++s) {
+                    const std::vector<std::uint8_t> strip =
+                        expected_lane(rig, rgb, plan.lanes[l].first_strip + s);
+                    want.insert(want.end(), strip.begin(), strip.end());
+                }
+                CHECK(want.size() == static_cast<size_t>(plan.lanes[l].pixels) * 3);
+                CHECK(std::equal(want.begin(), want.end(),
+                                 lane_buffer->lanes[static_cast<size_t>(plan.lanes[l].output)]));
+            }
+            CHECK(c.active_mask == static_cast<std::uint8_t>(plan.active_mask()));
+            CHECK(sink.bad == 0);
+            CHECK(node->ignored == 0);
         }
-        CHECK(sink.bad == 0);
-        CHECK(node->ignored == 0);
-    }
 }
 
 TEST_CASE("node firmware: lane colour orders: set, reported, and used by the fallback show") {
@@ -812,6 +827,36 @@ TEST_CASE("node setup: each lane's pin and header position (port D, UM1974 table
     CHECK(std::string(node_lane_pin(7)) == "PD7 (CN9 pin 2)");
     CHECK(std::string(node_lane_pin(8)).empty());
     CHECK(std::string(node_lane_pin(-1)).empty());
+}
+
+TEST_CASE("node setup: the node outputs chosen, saved with the project, used in order") {
+    Project project = default_project();
+    CHECK(project.node.outputs == 0xFF);
+    CHECK(node_outputs(0x0E) == std::vector<int>{1, 2, 3});
+    project.node.outputs = 0x0E; // The 4-output board without J11.
+    project.node.one_strip_per_line = true;
+    const Result<std::string> text = to_project_json(project);
+    REQUIRE(text.ok());
+    const Result<Project> back = parse_project_json(text.value());
+    REQUIRE(back.ok());
+    CHECK(back.value().node.outputs == 0x0E);
+    // The default frame's strips, one a line, as far as the outputs go.
+    const NodePlan plan = plan_node(project);
+    CAPTURE(plan.lanes.size());
+    if (plan.lanes.size() <= 3) {
+        CHECK(plan.problems.empty());
+    }
+    for (size_t l = 0; l < std::min<size_t>(plan.lanes.size(), 3); ++l) {
+        CHECK(plan.lanes[l].output == static_cast<int>(l) + 1);
+    }
+    CHECK(node_lane_label(1) == "line 2: DOUT2 (J12), PD1 (CN9 pin 27)");
+    CHECK(node_lane_label(5) == "line 6: PD5 (CN9 pin 6)");
+    // The commands leave lane 0 empty.
+    const std::vector<std::string> commands = node_commands(plan, nullptr);
+    CHECK(std::find(commands.begin(), commands.end(), "set lane0 0 0") != commands.end());
+    // No outputs at all: a problem, not a crash.
+    project.node.outputs = 0;
+    CHECK_FALSE(plan_node(project).problems.empty());
 }
 
 TEST_CASE("node setup: one strip per data line when the strips fit the eight") {

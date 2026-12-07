@@ -8,7 +8,25 @@
 
 namespace psyight {
 
-int NodePlan::active_mask() const { return (1 << static_cast<int>(lanes.size())) - 1; }
+int NodePlan::active_mask() const {
+    int mask = 0;
+    for (const NodeLane &lane : lanes) {
+        if (lane.output >= 0 && lane.output < kNodeLanes) {
+            mask |= 1 << lane.output;
+        }
+    }
+    return mask;
+}
+
+std::vector<int> node_outputs(int mask) {
+    std::vector<int> out;
+    for (int l = 0; l < kNodeLanes; ++l) {
+        if ((mask >> l) & 1) {
+            out.push_back(l);
+        }
+    }
+    return out;
+}
 
 namespace {
 
@@ -34,21 +52,27 @@ NodePlan plan_node(const Project &project) {
     NodePlan plan;
     plan.first_universe = project.first_universe;
     plan.pixels_per_universe = project.pixels_per_universe;
-    // Strips chained in patch order. Lines short enough for the show's 60 fps when the node's 8
-    // lines allow it (fewer pixels a line refresh faster), else as full as a line takes.
+    // Strips chained in patch order. Lines short enough for the show's 60 fps when the node's
+    // outputs allow it (fewer pixels a line refresh faster), else as full as a line takes.
+    const std::vector<int> outputs = node_outputs(project.node.outputs);
+    const auto slots = static_cast<int>(outputs.size());
     const bool own_lines = project.node.one_strip_per_line;
-    if (own_lines && static_cast<int>(project.strips.size()) <= kNodeLanes) {
+    if (own_lines && static_cast<int>(project.strips.size()) <= slots) {
         plan.lanes = chain(project, 0); // A limit of 0: every strip starts a line.
     } else {
         plan.lanes = chain(project, kNodeLanePixelsAt60Fps);
-        if (static_cast<int>(plan.lanes.size()) > kNodeLanes) {
+        if (static_cast<int>(plan.lanes.size()) > slots) {
             plan.lanes = chain(project, kNodeLanePixels);
         }
         if (own_lines) {
-            plan.notes.push_back("One strip per line needs at most " + std::to_string(kNodeLanes) +
-                                 " strips; this rig has " + std::to_string(project.strips.size()) +
-                                 ", so they are chained.");
+            plan.notes.push_back("One strip per line needs at most " + std::to_string(slots) +
+                                 " strips (the node outputs chosen); this rig has " +
+                                 std::to_string(project.strips.size()) + ", so they are chained.");
         }
+    }
+    // The lines on the outputs that exist, in order.
+    for (size_t l = 0; l < plan.lanes.size(); ++l) {
+        plan.lanes[l].output = l < outputs.size() ? outputs[l] : -1;
     }
     for (size_t s = 0; s < project.strips.size(); ++s) {
         const int count = std::max(0, project.strips[s].spec.count);
@@ -72,21 +96,24 @@ NodePlan plan_node(const Project &project) {
         }
     }
     plan.fallback = project.node;
-    for (size_t l = 0; l < plan.lanes.size(); ++l) {
-        if (plan.lanes[l].pixels > kNodeLanePixelsAt60Fps) {
+    for (const NodeLane &lane : plan.lanes) {
+        if (lane.pixels > kNodeLanePixelsAt60Fps && lane.output >= 0) {
             char line[160];
             std::snprintf(line, sizeof(line),
-                          "Line %zu has %d pixels: it refreshes at most %.0f times a second, "
+                          "Line %d has %d pixels: it refreshes at most %.0f times a second, "
                           "below the show's 60 (fewer pixels a line keep every frame).",
-                          l + 1, plan.lanes[l].pixels, node_lane_max_fps(plan.lanes[l].pixels));
+                          lane.output + 1, lane.pixels, node_lane_max_fps(lane.pixels));
             plan.notes.push_back(line);
         }
     }
     const int per_universe = std::max(1, plan.pixels_per_universe);
     plan.universes = (plan.pixels + per_universe - 1) / per_universe;
-    if (static_cast<int>(plan.lanes.size()) > kNodeLanes) {
+    if (slots == 0) {
+        plan.problems.push_back("No node outputs are chosen (Rig, Node outputs).");
+    } else if (static_cast<int>(plan.lanes.size()) > slots) {
         plan.problems.push_back("The strips need " + std::to_string(plan.lanes.size()) +
-                                " data lines; the node has " + std::to_string(kNodeLanes) + ".");
+                                " data lines; " + std::to_string(slots) +
+                                " node outputs are chosen (Rig, Node outputs).");
     }
     if (plan.universes > kNodeMaxUniverses) {
         plan.problems.push_back("The rig needs " + std::to_string(plan.universes) +
@@ -102,6 +129,21 @@ const char *node_lane_pin(int lane) {
         "PD0 (CN9 pin 25)", "PD1 (CN9 pin 27)", "PD2 (CN8 pin 12)", "PD3 (CN9 pin 10)",
         "PD4 (CN9 pin 8)",  "PD5 (CN9 pin 6)",  "PD6 (CN9 pin 4)",  "PD7 (CN9 pin 2)"};
     return lane >= 0 && lane < kNodeLanes ? kPins[lane] : "";
+}
+
+const char *node_board_output(int lane) {
+    static const char *const kOutputs[] = {"DOUT1 (J11)", "DOUT2 (J12)", "DOUT3 (J13)",
+                                           "DOUT4 (J14)"};
+    return lane >= 0 && lane < 4 ? kOutputs[lane] : "";
+}
+
+std::string node_lane_label(int lane) {
+    if (lane < 0 || lane >= kNodeLanes) {
+        return "no output";
+    }
+    const std::string board = node_board_output(lane);
+    return "line " + std::to_string(lane + 1) + ": " + (board.empty() ? "" : board + ", ") +
+           node_lane_pin(lane);
 }
 
 double node_lane_max_fps(int pixels) { return 1.0 / (std::max(0, pixels) * 30e-6 + 300e-6); }
@@ -121,15 +163,25 @@ std::string hex_colour(const Rgb &c) {
 
 std::vector<std::string> node_commands(const NodePlan &plan, const Palette *palette) {
     std::vector<std::string> commands;
+    const auto on_output = [&](int l) -> const NodeLane * {
+        for (const NodeLane &lane : plan.lanes) {
+            if (lane.output == l) {
+                return &lane;
+            }
+        }
+        return nullptr;
+    };
     for (int l = 0; l < kNodeLanes; ++l) {
-        const bool used = l < static_cast<int>(plan.lanes.size());
-        const NodeLane lane = used ? plan.lanes[static_cast<size_t>(l)] : NodeLane{};
+        const NodeLane *used = on_output(l);
+        const NodeLane lane = used != nullptr ? *used : NodeLane{};
         commands.push_back("set lane" + std::to_string(l) + " " + std::to_string(lane.first_pixel) +
                            " " + std::to_string(lane.pixels));
     }
-    for (size_t l = 0; l < plan.lanes.size(); ++l) {
-        commands.push_back("set order" + std::to_string(l) + " " +
-                           colour_order_name(plan.lanes[l].order));
+    for (int l = 0; l < kNodeLanes; ++l) {
+        if (const NodeLane *lane = on_output(l); lane != nullptr) {
+            commands.push_back("set order" + std::to_string(l) + " " +
+                               colour_order_name(lane->order));
+        }
     }
     commands.push_back("set active " + std::to_string(plan.active_mask()));
     commands.push_back("set universe " + std::to_string(plan.first_universe));
@@ -201,11 +253,12 @@ std::vector<std::string> node_differences(const NodePlan &plan,
     check("universes", std::to_string(plan.universes), "Universes");
     check("pixels_per_universe", std::to_string(plan.pixels_per_universe), "Pixels per universe");
     check("active", std::to_string(plan.active_mask()), "Outputs");
-    for (int l = 0; l < kNodeLanes; ++l) {
-        if (l >= static_cast<int>(plan.lanes.size())) {
-            break; // Unused lanes are off (the outputs mask): what they hold does not matter.
+    // Unused lanes are off (the outputs mask): what they hold does not matter.
+    for (const NodeLane &lane : plan.lanes) {
+        const int l = lane.output;
+        if (l < 0 || l >= kNodeLanes) {
+            continue;
         }
-        const NodeLane &lane = plan.lanes[static_cast<size_t>(l)];
         check("lane" + std::to_string(l),
               std::to_string(lane.first_pixel) + " " + std::to_string(lane.pixels),
               ("Lane " + std::to_string(l + 1)).c_str());

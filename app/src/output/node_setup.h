@@ -2,7 +2,8 @@
 // its own settings (the universes it receives, its lanes), set over its text protocol on UDP port
 // 6455; this works them out from the project and speaks the protocol:
 // - the plan: the universes the patch uses, and the lanes: strips chained in patch order, each lane
-//   one data line (PD0 to PD7) of at most kNodeLanePixels pixels, at most kNodeLanes of them;
+//   one data line (PD0 to PD7) of at most kNodeLanePixels pixels, on the node outputs the project
+//   says exist (NodeFallback::outputs: a board may bring out only some), in order;
 // - the commands for it ("set ...": lanes, outputs, universes, each lane's colour order, the
 //   signal-loss policy and the fallback show's settings and palette, then "apply");
 // - the node's "get" reply, read back and compared with the plan and the project's settings.
@@ -40,6 +41,7 @@ struct NodeLane {
     int first_strip = 0; // The strips chained on this data line, in patch order.
     int strips = 0;
     ColourOrder order = ColourOrder::grb; // Its first strip's: the node's fallback show uses it.
+    int output = 0; // The node's lane, 0 to 7: PD<output>, and DOUT<output + 1> on the board.
 };
 
 struct NodePlan {
@@ -51,11 +53,19 @@ struct NodePlan {
     std::vector<std::string> problems; // Empty: the node can take this rig.
     std::vector<std::string> notes;    // Works, but worth knowing (frame rate, mixed orders).
     NodeFallback fallback;             // The project's signal-loss settings.
-    int active_mask() const;
+    int active_mask() const;           // The lanes in use, bit n for lane n.
 };
+
+// The project's node outputs (NodeFallback::outputs) as lane numbers, in order.
+std::vector<int> node_outputs(int mask);
 
 // Where lane `lane` (0 to 7) leaves the NUCLEO-F767ZI: "PD0 (CN9 pin 25)" and so on; "" outside.
 const char *node_lane_pin(int lane);
+// Where lane `lane` leaves the 4-output node board (hardware/node-power-board): "DOUT1 (J11)" to
+// "DOUT4 (J14)" for lanes 0 to 3, "" for the rest (the board has four).
+const char *node_board_output(int lane);
+// A lane for the operator: "line 2: DOUT2 (J12), PD1 (CN9 pin 27)".
+std::string node_lane_label(int lane);
 
 // A lane's highest frame rate on the node (SPEC 12.3).
 double node_lane_max_fps(int pixels);
