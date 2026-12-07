@@ -67,6 +67,7 @@ app/                  the application (CMake, vcpkg manifest)
   src/gui/            panels, plots, bass roll, show rack
   tests/              doctest suites and a synthetic test-signal generator
 firmware/node-f767/   STM32F767 Art-Net and sACN pixel node (8 strips, DMA driven)
+hardware/node-power-board/  4-channel node carrier PCB (KiCad 10): 5 V 20 A in, 4 fused outputs, ESP32 or Nucleo
 tools/python/         offline only: Demucs separation, model training and export
 tools/fusion/         a Fusion script that builds the build kit's one DXF as stacked parts
 prototypes/           browser prototypes from the design phase
@@ -95,6 +96,8 @@ The default Developer PowerShell targets x86, which the build rejects. A Visual 
 To build a portable zip, run `cmake --build --preset windows-msvc-release --target package`. It writes `build\windows-msvc\Psyight-<version>-win64.zip`, which runs on any Windows 10 or 11 x64 machine.
 
 The node firmware builds separately: see [firmware/node-f767/README.md](firmware/node-f767/README.md).
+
+The node power board (schematic, PCB, Gerbers, BOM and assembly guide) is in [hardware/node-power-board](hardware/node-power-board/).
 
 ## Model weights and audio
 

@@ -1,0 +1,4 @@
+(fp_lib_table
+	(version 7)
+	(lib (name "Psyight_4out") (type "KiCad") (uri "${KIPRJMOD}/Psyight_4out.pretty") (options "") (descr "Psyight 4-out power board footprints"))
+)
