@@ -109,11 +109,11 @@ NodePlan plan_node(const Project &project) {
     const int per_universe = std::max(1, plan.pixels_per_universe);
     plan.universes = (plan.pixels + per_universe - 1) / per_universe;
     if (slots == 0) {
-        plan.problems.push_back("No node outputs are chosen (Rig, Node outputs).");
+        plan.problems.push_back("No node outputs are ticked (Node setup, Node outputs).");
     } else if (static_cast<int>(plan.lanes.size()) > slots) {
         plan.problems.push_back("The strips need " + std::to_string(plan.lanes.size()) +
                                 " data lines; " + std::to_string(slots) +
-                                " node outputs are chosen (Rig, Node outputs).");
+                                " node outputs are ticked (Node setup, Node outputs).");
     }
     if (plan.universes > kNodeMaxUniverses) {
         plan.problems.push_back("The rig needs " + std::to_string(plan.universes) +

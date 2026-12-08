@@ -629,12 +629,61 @@ void PreflightView::draw_node_setup() {
         node_job_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         node_result_ = node_job_.get();
     }
-    const Project &project = project_.project();
-    const NodePlan plan = plan_node(project);
     if (node_address_.empty() && nodes_.has_value() && !nodes_->empty()) {
         node_address_ = ipv4_text(nodes_->front().ip); // The first node that answered.
     }
     const float em = ImGui::GetFontSize();
+
+    // The node's outputs that exist: the rig's data lines go to the ticked ones in order.
+    {
+        int outputs = project_.project().node.outputs;
+        bool changed = false;
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Node outputs");
+        ImGui::SetItemTooltip("The node's data outputs the strips can use; the rig's lines go to "
+                              "the ticked ones in order. On the 4-output board, DOUT1 to DOUT4 "
+                              "are connectors J11 to J14. Set up the node and Save on the node "
+                              "to put a change on the node.");
+        float first_x = 0.0f;
+        for (int l = 0; l < kNodeLanes; ++l) {
+            if (l != 4) {
+                ImGui::SameLine();
+            } else {
+                ImGui::SetCursorPosX(first_x); // Lines 5 to 8 (NUCLEO only) on a row of their own.
+            }
+            if (l == 0) {
+                first_x = ImGui::GetCursorPosX();
+            }
+            bool on = ((outputs >> l) & 1) != 0;
+            const std::string board = node_board_output(l);
+            const std::string label =
+                (board.empty() ? "Line " + std::to_string(l + 1) : board) + "##node_output";
+            if (ImGui::Checkbox(label.c_str(), &on)) {
+                outputs ^= 1 << l;
+                changed = true;
+            }
+            ImGui::SetItemTooltip("%s", node_lane_label(l).c_str());
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("All 8")) {
+            outputs = 0xFF;
+            changed = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("4-output board")) {
+            outputs = 0x0F;
+            changed = true;
+        }
+        ImGui::SetItemTooltip("DOUT1 to DOUT4 (J11 to J14); untick one the board does not have.");
+        if (changed) {
+            project_.edit().node.outputs = outputs;
+            project_.changed();
+            node_status_ = "Node outputs changed: Set up the node, then Save on the node, to put "
+                           "them on it.";
+        }
+    }
+    const Project &project = project_.project();
+    const NodePlan plan = plan_node(project);
     ImGui::TextWrapped("This rig needs %d universes from %d, on %zu data line%s from the node "
                        "(each a chain of strips in patch order, at most %d pixels):",
                        plan.universes, plan.first_universe, plan.lanes.size(),

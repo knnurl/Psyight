@@ -55,11 +55,11 @@ pio run -e ota -t upload --upload-port 192.168.0.83
 
 - The node board (`hardware/node-power-board`): lanes 0 to 3 of the shared configuration are DOUT1 to DOUT4 on J11 to J14, from GPIO2, GPIO4, GPIO16 and GPIO17 through its 74AHCT245. Each lane up to 680 pixels (`lane<n> <first pixel> <count>`), switched by `active`; lanes 4 to 7 have no pin on the ESP32 and are ignored (the console says so if they are set).
 - A bare DevKit: GPIO2 (labelled D2) through a 74HCT245 (3.3 V to 5 V) and a 33 to 100 Ω series resistor into the strip's DIN, grounds common, as lane 0. On many DevKits GPIO2 also drives the blue on-board LED, which then flickers with the data: harmless.
-- A board with only some outputs fitted (J12 to J14, say): tick those in the app's Rig tab, Node outputs; the rig's lines then go to them in order.
+- A board with only some outputs fitted (J12 to J14, say): tick those in the app's Preflight > Node setup > Node outputs, then Set up the node and Save on the node; the rig's lines then go to them in order.
 
 ## In the app
 
-The node answers ArtPoll, so Preflight's discovery lists it. Send sACN unicast to its address (WiFi multicast is less reliable than on a cable), then Preflight > Node setup > Set up the node and Save on the node, as for the STM32 node. The Rig tab's Node outputs says which of DOUT1 to DOUT4 the strips use.
+The node answers ArtPoll, so Preflight's discovery lists it. Send sACN unicast to its address (WiFi multicast is less reliable than on a cable), then Preflight > Node setup > Set up the node and Save on the node, as for the STM32 node. Node setup's Node outputs says which of DOUT1 to DOUT4 the strips use.
 
 ## Console
 
